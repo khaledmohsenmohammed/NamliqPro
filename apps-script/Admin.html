@@ -55,6 +55,22 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 .hide{display:none!important}
 .loading{text-align:center;color:var(--muted);padding:40px 0}
 .title{font-weight:700;margin:0 0 4px}
+.dline{font-size:12px;color:var(--rose);font-weight:600}
+.pill.ed{background:var(--warnbg);color:var(--warnfg)}
+.hist{margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--cream);border:1px dashed var(--line);font-size:13px}
+.hist .h{padding:5px 0;border-bottom:1px solid var(--line)}
+.hist .h:last-child{border-bottom:none}
+.modal{position:fixed;inset:0;background:rgba(74,35,53,.55);display:none;align-items:center;justify-content:center;padding:16px;z-index:15}
+.modal.show{display:flex}
+.box{background:#fff;border-radius:16px;padding:16px;max-width:460px;width:100%;max-height:92vh;overflow:auto}
+.box h3{margin:0 0 8px}
+.eitem{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.qty{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.qb{width:38px;height:38px;border-radius:10px;border:1px solid var(--rose);background:#fff;color:var(--rose);font-size:20px;line-height:1;cursor:pointer;font-family:inherit}
+.qb.plus{background:var(--rose);color:#fff}
+.qb:disabled{opacity:.3;cursor:default}
+.qn{min-width:24px;text-align:center;font-weight:700}
+.etot{background:var(--blush);border-radius:10px;padding:8px 10px;margin-top:10px;font-size:14px}
 </style>
 </head>
 <body>
@@ -98,6 +114,20 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 </div>
 
 <div class="toast" id="toast"></div>
+
+<div class="modal" id="emodal">
+  <div class="box">
+    <h3 id="et"></h3>
+    <input id="esearch" placeholder="ضيف صنف: دوّر بالاسم" autocomplete="off">
+    <div id="elist"></div>
+    <label for="edisc">خصم %</label>
+    <input id="edisc" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="0">
+    <div class="sub" id="edmsg"></div>
+    <div class="etot" id="etot"></div>
+    <div class="hint h-bad hide" id="eerr"></div>
+    <div class="two" style="margin-top:12px"><div><button class="btn pri" id="esave" style="width:100%">حفظ التعديل</button></div><div><button class="btn sec" id="eback" style="width:100%">رجوع</button></div></div>
+  </div>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -280,6 +310,110 @@ function cancelBox(sel, old) {
     if (ok) V.ord();
   };
 }
+// سطر في سجل التعديلات
+function histLine(h) {
+  const tot = h.before !== '' && h.after !== '' && h.before !== h.after ? ' · <b>' + h.before + ' ← ' + h.after + ' ج</b>' : '';
+  return esc(h.time) + ' · ' + esc(h.by) + ' · <b>' + esc(h.type) + '</b>' + (h.details ? ': ' + esc(h.details) : '') + tot;
+}
+async function histBox(b) {
+  const card = b.closest('.ord'), prev = card.querySelector('.hist');
+  if (prev) { prev.remove(); return; }
+  const box = document.createElement('div');
+  box.className = 'hist'; box.textContent = 'بيحمّل…';
+  card.appendChild(box);
+  try {
+    const hs = await call('orderHistory', pin(), Number(b.dataset.hi));
+    box.innerHTML = hs.length ? hs.map(h => '<div class="h">' + histLine(h) + '</div>').join('') : 'مفيش تعديلات متسجلة على الأوردر ده (الأوردرات اللي قبل النسخة دي مالهاش سجل).';
+  } catch (e) { box.textContent = errText(e); }
+}
+
+/* ---------- تعديل أوردر ---------- */
+let E = null, edT, eKey = '';
+const pctOf = el => { const v = el.value.trim(); return v === '' ? 0 : Number(v); };
+const goodPct = n => Number.isInteger(n) && n >= 0 && n <= 100;
+async function openEdit(no) {
+  if (busy) return;
+  busy = true;
+  try {
+    const d = await call('getOrderForEdit', pin(), no);
+    E = { no, d, qty: {}, orig: {}, price: {}, name: {}, products: d.products };
+    d.items.forEach(x => { E.qty[x.code] = x.qty; E.orig[x.code] = x.qty; E.price[x.code] = x.price; E.name[x.code] = x.name; });
+    $('et').textContent = 'تعديل أوردر #' + no + ' · ' + d.area;
+    $('esearch').value = ''; $('edisc').value = d.discountPct || ''; $('eerr').classList.add('hide'); $('edmsg').textContent = ''; eKey = '';
+    renderEdit();
+    $('emodal').classList.add('show');
+  } catch (e) {
+    if (/BAD_PIN|LOCKED|NO_PIN/.test(rawErr(e))) { store.del(K_PIN); showLogin(errText(e)); } else toast(errText(e), false);
+  } finally { busy = false; }
+}
+const eProd = c => E.products.find(x => x.code === c);
+const eAvail = c => (eProd(c) ? eProd(c).qty : 0) + (E.orig[c] || 0);
+const ePrice = c => (c in E.price ? E.price[c] : eProd(c) ? eProd(c).price : 0);
+const eName = c => (eProd(c) ? eProd(c).name : E.name[c] || c);
+function renderEdit() {
+  const q = $('esearch').value.trim();
+  const inOrder = Object.keys(E.orig).concat(Object.keys(E.qty).filter(c => !(c in E.orig)));
+  const more = q ? E.products.filter(p => p.name.includes(q) && inOrder.indexOf(p.code) < 0).map(p => p.code) : [];
+  $('elist').innerHTML = inOrder.concat(more).map(c => {
+    const n = E.qty[c] || 0, av = eAvail(c);
+    return '<div class="eitem"><div><b>' + esc(eName(c)) + '</b><div class="sub">' + ePrice(c) + ' ج · ' + (av > 0 ? 'متاح ' + av : '<span style="color:var(--red)">خلصان</span>') + (c in E.orig ? ' · كان ' + E.orig[c] : ' · جديد') + '</div></div>' +
+      '<div class="qty"><button class="qb" data-c="' + esc(c) + '" data-d="-1"' + (n ? '' : ' disabled') + '>-</button><span class="qn">' + n + '</span>' +
+      '<button class="qb plus" data-c="' + esc(c) + '" data-d="1"' + (n < av ? '' : ' disabled') + '>+</button></div></div>';
+  }).join('') || '<p class="sub">مفيش صنف بالاسم ده</p>';
+  eTotals();
+}
+const eItems = () => Object.keys(E.qty).filter(c => E.qty[c] > 0).map(c => ({ code: c, qty: E.qty[c] }));
+function eTotals() {
+  const items = eItems(), pct = pctOf($('edisc'));
+  const sub = items.reduce((t, x) => t + x.qty * ePrice(x.code), 0);
+  const d = goodPct(pct) ? Math.round(sub * pct / 100) : 0, tot = sub - d + E.d.fee;
+  $('etot').innerHTML = (d ? '<div class="dline">قبل الخصم ' + sub + ' · خصم ' + pct + '% (−' + d + ')</div>' : '') + 'كان <b>' + E.d.total + ' ج</b> · بقى <b>' + tot + ' ج</b>' +
+    (E.d.paid > tot ? ' · <b style="color:var(--red)">💸 لازم يترجع ' + (E.d.paid - tot) + ' ج</b>' : '');
+  clearTimeout(edT);
+  edT = setTimeout(async () => {
+    const key = JSON.stringify(items) + '|' + pct;
+    if (!E || key === eKey) return;
+    eKey = key;
+    if (!items.length) { $('edmsg').textContent = ''; return; }
+    if (!goodPct(pct)) { $('edmsg').innerHTML = '<span style="color:var(--red)">نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100</span>'; return; }
+    try {
+      const r = await call('checkDiscount', pin(), items, pct, E.no);
+      if (key !== eKey) return;
+      $('edmsg').innerHTML = !r.ok ? '<span style="color:var(--red)">' + esc(r.error) + '</span>' : r.maxPct ? 'أقصى خصم مسموح ' + r.maxPct + '% (علشان الربح ميقلش عن 10%)' : (pct ? '' : 'مفيش خصم متاح على الأوردر ده (سعر الشرا ناقص أو الربح قليل)');
+    } catch (e) { eKey = ''; }
+  }, 400);
+}
+$('elist').addEventListener('click', e => {
+  const b = e.target.closest('.qb');
+  if (!b || b.disabled || !E) return;
+  const c = b.dataset.c;
+  E.qty[c] = Math.max(0, Math.min(eAvail(c), (E.qty[c] || 0) + Number(b.dataset.d)));
+  $('eerr').classList.add('hide');
+  renderEdit();
+});
+$('esearch').addEventListener('input', () => renderEdit());
+$('edisc').addEventListener('input', () => { $('eerr').classList.add('hide'); eTotals(); });
+$('eback').onclick = () => { $('emodal').classList.remove('show'); E = null; };
+$('esave').onclick = async () => {
+  if (busy || !E) return;
+  const items = eItems(), pct = pctOf($('edisc'));
+  const bad = m => { $('eerr').textContent = m; $('eerr').classList.remove('hide'); };
+  if (!items.length) return bad('لازم صنف واحد على الأقل. لو العميلة مش عايزة حاجة الغي الأوردر');
+  if (!goodPct(pct)) return bad('نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100');
+  busy = true; $('esave').disabled = true;
+  try {
+    D = await call('editOrder', pin(), { no: E.no, items, discount: pct });
+    const no = E.no;
+    $('emodal').classList.remove('show'); E = null;
+    busy = false;
+    await refreshRange(); paintStats(); V.ord();
+    toast('أوردر #' + no + ' اتعدّل ووصلت رسالة للجروب', true);
+  } catch (e) {
+    if (/BAD_PIN|LOCKED|NO_PIN/.test(rawErr(e))) { $('emodal').classList.remove('show'); store.del(K_PIN); showLogin(errText(e)); }
+    else bad(errText(e));
+  } finally { busy = false; $('esave').disabled = false; }
+};
+
 function hint(el, cls, html) { el.className = 'hint ' + cls; el.innerHTML = html; el.classList.remove('hide'); }
 
 function open(k) {
@@ -299,7 +433,7 @@ const V = {
       (RG ? '<div class="sub" style="margin-bottom:10px">📅 معروض من ' + dmy(RG.from) + ' لحد ' + dmy(RG.to) + ' · <a href="#" id="rclr">رجوع للعادي</a></div>' : '') +
       (otab === 'o' ? '<select id="ost" style="margin-bottom:10px"><option value="">كل الحالات</option>' + D.statuses.filter(s => s !== 'اتلغى').map(s => '<option' + (s === OST ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select>' : '');
     const chip = (k, txt) => '<button class="chip' + (otab === k ? ' on' : '') + '" data-tab="' + k + '">' + txt + '</button>';
-    const tabs = '<div class="chips">' + chip('o', '📋 الأوردرات (' + src.orders.length + ')') + chip('s', '📊 الحسابات') + chip('c', '❌ الملغية (' + (src.cancelled || []).length + ')') + '</div>';
+    const tabs = '<div class="chips">' + chip('o', '📋 الأوردرات (' + src.orders.length + ')') + chip('s', '📊 الحسابات') + chip('c', '❌ الملغية (' + (src.cancelled || []).length + ')') + chip('h', '📜 السجل (' + (src.history || []).length + ')') + '</div>';
     const bindTabs = () => {
       P().querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { otab = b.dataset.tab; V.ord(); });
       $('rgo').onclick = () => setRange($('rf').value, $('rt').value);
@@ -307,17 +441,24 @@ const V = {
       const os = $('ost'); if (os) os.onchange = () => { OST = os.value; V.ord(); };
     };
     if (otab === 's') { P().innerHTML = tabs + bar + sumHtml(RG && R ? R.summary : null); bindTabs(); const sp = $('sump'); if (sp) sp.onchange = () => { sumP = sp.value; V.ord(); }; return; }
+    if (otab === 'h') {
+      const hs = src.history || [];
+      P().innerHTML = tabs + bar + '<p class="title">' + (RG ? 'التعديلات من ' + dmy(RG.from) + ' لحد ' + dmy(RG.to) : 'التعديلات في آخر 7 أيام') + '</p>' +
+        (hs.length ? '<div class="hist" style="margin-top:0">' + hs.map(h => '<div class="h"><b>#' + h.no + '</b> · ' + histLine(h) + '</div>').join('') + '</div>' : '<p class="sub" style="text-align:center">مفيش تعديلات' + (RG ? ' في الفترة دي' : '') + '</p>');
+      bindTabs(); return;
+    }
     if (!list.length) { P().innerHTML = tabs + bar + '<p class="sub" style="text-align:center">' + (otab === 'o' && OST ? 'مفيش أوردرات حالتها "' + esc(OST) + '"' + (RG ? ' في الفترة دي' : '') : cx ? 'مفيش أوردرات ملغية' + (RG ? ' في الفترة دي' : '') : RG ? 'مفيش أوردرات في الفترة دي' : 'مفيش أوردرات النهارده ولا أوردرات مفتوحة') + '</p>'; bindTabs(); return; }
     const more = RG && R && (cx ? R.totalCancelled : R.totalOrders) > (cx ? R.cancelled : R.orders).length ? ' (أحدث 300)' : '';
     P().innerHTML = tabs + bar + '<p class="title">' + (cx ? 'الأوردرات الملغية وسبب كل واحد' : RG ? 'الأوردرات من ' + dmy(RG.from) + ' لحد ' + dmy(RG.to) : 'أوردرات النهارده والمفتوحة واللي عليها فلوس') + (otab === 'o' && OST ? ' · ' + esc(OST) + ' (' + list.length + ')' : '') + more + '</p>' + list.map(o => {
       const tel = o.phone.replace(/\D/g, '');
       const c = o.status === 'اتلغى';
       return '<div class="ord' + (c ? ' c' : '') + '">' +
-        '<div class="row" style="border:none;padding:0"><b>#' + o.no + ' · ' + esc(o.area) + '</b><span class="sub">' + esc(o.time) + '</span></div>' +
+        '<div class="row" style="border:none;padding:0"><b>#' + o.no + ' · ' + esc(o.area) + (o.edited ? ' <span class="pill ed">✏️ اتعدّل</span>' : '') + '</b><span class="sub">' + esc(o.time) + '</span></div>' +
         '<div class="sub">⏰ ' + esc(o.dueText) + (o.late ? ' <b style="color:var(--red)">متأخر</b>' : '') + (o.deliveredText ? ' · ✅ اتسلم ' + esc(o.deliveredText) : '') + '</div>' +
         '<div style="font-size:14px;margin:4px 0">' + esc(o.items) + '</div>' +
         (o.postpones ? '<div class="sub" style="white-space:pre-line">⏳ ' + esc(o.postpones) + '</div>' : '') +
-        (c ? '<div class="sub">' + (o.paid > 0 && o.refunded ? '<b style="color:var(--okfg)">✅ كانت دافعة ' + o.paid + ' ج، والفلوس اترجعت (' + esc(o.refunded) + ')</b>' : o.paid > 0 ? '<b style="color:var(--red)">💸 كانت دافعة ' + o.paid + ' ج' + (o.payMethod ? ' (' + esc(o.payMethod) + ')' : '') + '، لازم يترجعولها</b>' : 'مكانش مدفوع حاجة') + '</div>' : '<div class="sub">' + (o.balance > 0 ? '💵 باقي <b style="color:var(--red)">' + o.balance + ' ج</b>' + (o.paid > 0 ? ' · مدفوع ' + o.paid + ' (' + esc(o.payMethod) + ')' : ' · ' + esc(o.payMethod)) : '💳 مدفوع كامل (' + esc(o.payMethod) + ')') + '</div>') +
+        (o.discount ? '<div class="dline">قبل الخصم ' + o.sub + ' · خصم ' + o.discountPct + '% (−' + o.discount + ')' + (o.profit != null ? ' · ربح ' + o.profit + ' ج' : '') + '</div>' : '') +
+        (c ? '<div class="sub">' + (o.paid > 0 && o.refunded ? '<b style="color:var(--okfg)">✅ كانت دافعة ' + o.paid + ' ج، والفلوس اترجعت (' + esc(o.refunded) + ')</b>' : o.paid > 0 ? '<b style="color:var(--red)">💸 كانت دافعة ' + o.paid + ' ج' + (o.payMethod ? ' (' + esc(o.payMethod) + ')' : '') + '، لازم يترجعولها</b>' : 'مكانش مدفوع حاجة') + '</div>' : '<div class="sub">' + (o.balance > 0 ? '💵 باقي <b style="color:var(--red)">' + o.balance + ' ج</b>' + (o.paid > 0 ? ' · مدفوع ' + o.paid + ' (' + esc(o.payMethod) + ')' : ' · ' + esc(o.payMethod)) : o.balance < 0 ? '<b style="color:var(--red)">💸 لازم يترجع للعميلة ' + (-o.balance) + ' ج</b> · مدفوع ' + o.paid + ' (' + esc(o.payMethod) + ')' : '💳 مدفوع كامل (' + esc(o.payMethod) + ')') + '</div>') +
         (o.balance > 0 && o.status !== 'اتلغى' ? '<div class="two" style="margin-top:6px;align-items:center"><div><input type="number" inputmode="decimal" placeholder="مبلغ" data-pa="' + o.no + '" style="padding:6px 8px;font-size:14px"></div><div><select data-pm="' + o.no + '" style="padding:6px 8px;font-size:14px"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select></div><div style="flex:0 0 auto"><button class="btn sec sm" data-pay="' + o.no + '">💰 سجّل دفعة</button></div></div>' : '') +
         (o.name || o.address ? '<div class="sub">' + esc([o.name, o.address].filter(Boolean).join(' · ')) + '</div>' : '') +
         (o.notes ? '<div class="sub">📝 ' + esc(o.notes) + '</div>' : '') +
@@ -328,10 +469,14 @@ const V = {
         (c ? '<span class="pill off">اتلغى</span>' :
           '<select data-no="' + o.no + '" style="width:auto;padding:6px 8px;font-size:14px">' +
           D.statuses.map(s => '<option' + (s === o.status ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select>') +
-        '</div><div class="sub">سجله: ' + esc(o.by) + '</div></div>';
+        '</div><div class="row" style="border:none;padding:4px 0 0"><span class="sub">سجله: ' + esc(o.by) + '</span><span style="display:flex;gap:6px">' +
+        (!c && o.status !== 'اتسلم' ? '<button class="btn sec sm" data-ed="' + o.no + '">✏️ عدّل</button>' : '') +
+        '<button class="btn sec sm" data-hi="' + o.no + '">📜 السجل</button></span></div></div>';
     }).join('');
     bindTabs();
     P().querySelectorAll('[data-rf]').forEach(b => b.onclick = () => refundBox(b));
+    P().querySelectorAll('[data-ed]').forEach(b => b.onclick = () => openEdit(Number(b.dataset.ed)));
+    P().querySelectorAll('[data-hi]').forEach(b => b.onclick = () => histBox(b));
     P().querySelectorAll('select[data-no]').forEach(sel => {
       const old = sel.value;
       sel.onchange = async () => {

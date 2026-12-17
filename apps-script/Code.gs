@@ -1,0 +1,1310 @@
+/**
+ * نملية: نظام المخزون والأوردرات
+ * بيشتغل جوه Google Sheet عن طريق Apps Script
+ *
+ * الصفحات بعد النشر (Deploy):
+ *   رابط التطبيق               : صفحة تسجيل الأوردر
+ *   رابط التطبيق?page=admin    : صفحة الأدمن
+ */
+
+const TZ = 'Africa/Cairo';
+
+const SH = {
+  PRODUCTS: 'المنتجات',
+  MOVES: 'الحركات',
+  ORDERS: 'الأوردرات',
+  ITEMS: 'بنود الأوردرات',
+  PRICES: 'سجل الأسعار',
+  AREAS: 'المناطق',
+  SETTINGS: 'الإعدادات',
+  PAYMENTS: 'المدفوعات'
+};
+
+const HEADERS = {
+  'المنتجات': ['الكود', 'الاسم', 'الفئة', 'الوحدة', 'سعر الشرا', 'نسبة الربح %', 'سعر البيع', 'الكمية', 'حد التنبيه', 'متاح', 'آخر تحديث'],
+  'الحركات': ['التاريخ', 'الكود', 'الصنف', 'النوع', 'الكمية', 'سعر الوحدة', 'الرصيد بعد', 'المرجع', 'ملاحظات', 'بواسطة', 'تاريخ الصلاحية'],
+  'الأوردرات': ['رقم الأوردر', 'التاريخ', 'اسم العميلة', 'الموبايل', 'المنطقة', 'العنوان', 'الأصناف', 'قيمة الأصناف', 'التوصيل', 'الإجمالي', 'الحالة', 'ملاحظات', 'سجله', 'ميعاد التوصيل', 'وقت الاستلام', 'التأجيلات', 'التنبيهات', 'طريقة الدفع', 'المدفوع', 'الباقي', 'حالة الدفع'],
+  'بنود الأوردرات': ['رقم الأوردر', 'التاريخ', 'الكود', 'الصنف', 'الكمية', 'السعر', 'الإجمالي'],
+  'سجل الأسعار': ['التاريخ', 'الكود', 'الصنف', 'السعر القديم', 'السعر الجديد', 'السبب', 'بواسطة'],
+  'المناطق': ['المنطقة', 'رسوم التوصيل', 'متاحة'],
+  'الإعدادات': ['الفئة', 'نسبة الربح الافتراضية %'],
+  'المدفوعات': ['التاريخ', 'رقم الأوردر', 'المبلغ', 'الطريقة', 'رقم العملية', 'بواسطة', 'ملاحظة']
+};
+
+// أرقام الأعمدة (بتبدأ من 1)
+const PC = { CODE: 1, NAME: 2, CAT: 3, UNIT: 4, COST: 5, MARGIN: 6, PRICE: 7, QTY: 8, MIN: 9, ON: 10, UPDATED: 11 };
+const OC = { NO: 1, DATE: 2, NAME: 3, PHONE: 4, AREA: 5, ADDR: 6, ITEMS: 7, SUB: 8, FEE: 9, TOTAL: 10, STATUS: 11, NOTES: 12, BY: 13, DUE: 14, DELIVERED: 15, POSTPONES: 16, REMINDED: 17, PAY_METHOD: 18, PAID: 19, BALANCE: 20, PAY_STATUS: 21, CANCEL_REASON: 22, REFUNDED: 23 };
+const MC = { EXPIRY: 11 };
+
+const STATUS = { NEW: 'جديد', PREP: 'بيتجهز', LATER: 'اتأجل', OUT: 'خرج', DONE: 'اتسلم', CANCEL: 'اتلغى' };
+
+// التنبيهات: قبل الميعاد بكام دقيقة، وبعده بكام دقيقة يعتبر متأخر، والأوردر اللي من غير ميعاد يتأخر بعد كام ساعة
+const REMIND_BEFORE_MIN = 60;
+const LATE_AFTER_MIN = 30;
+const ASAP_LATE_HOURS = 3;
+
+// أسباب الإلغاء اللي بتظهر في صفحة الأدمن. "أخرى" لازم معاها سبب مكتوب
+const CANCEL_OTHER = 'أخرى';
+const CANCEL_REASONS = ['العميلة لغت', 'العميلة مش بترد', 'أوردر مكرر', 'صنف خلصان', 'التوصيل اتأخر', 'برا منطقة التوصيل', CANCEL_OTHER];
+
+const PAY_METHODS = ['كاش', 'InstaPay', 'فودافون كاش'];
+
+// رد البوت لما حد يكتب في الجروب كلمة من الكلمات دي
+const INSTAPAY_REPLY = 'https://ipn.eg/S/kmmmoh/instapay/0YFdcq\n\nClick the link to send money to\nkmmmoh@instapay\nPowered by InstaPay';
+const INSTAPAY_WORDS = ['انستا', 'instapay', 'insta pay', 'insta', 'لينك الدفع', 'لنك الدفع', 'رابط الدفع', 'لينك دفع'];
+
+const ADMIN_URL = 'https://script.google.com/macros/s/AKfycbxNiIOv2ApV3YG7YT5wha9UC_-JJdC-pkwpsLxPOqWR_w_75rlBEPvditAXq-um8BjN/exec?page=admin';
+const PAY = { NONE: 'لسه', PART: 'عربون', FULL: 'مدفوع' };
+
+const DEFAULT_MARGINS = [['العلب', 30], ['أكياس الخضار', 30], ['الأطباق', 30], ['منوعات', 30]];
+
+// بيانات تجريبية: الاسم، الفئة، الوحدة، سعر الشرا، الكمية، حد التنبيه
+const SAMPLE_PRODUCTS = [
+  ['ملوخية مخروطة', 'فريش', 'كيلو', 48, 10, 5],
+  ['سلق متنضف', 'فريش', 'كيلو', 30, 8, 4],
+  ['كوسة محفورة', 'فريش', 'كيلو', 40, 8, 4],
+  ['باذنجان متقشر', 'فريش', 'كيلو', 30, 6, 3],
+  ['خضار مشكل', 'فروزن', 'كيس', 45, 20, 6],
+  ['قلقاس', 'فروزن', 'كيس', 48, 12, 5],
+  ['مانجا', 'فروزن', 'كيس', 68, 10, 4]
+];
+
+const SAMPLE_AREAS = ['سيجر', 'الاستاد', 'الحلو', 'البحر', 'المعرض', 'قحافة', 'الجلاء'];
+
+// منيو نملية: الاسم، الفئة، الوحدة، سعر البيع. الكمية بتبدأ صفر لحد الجرد
+const MENU_MIN = 3;
+const MENU_PRODUCTS = [
+  ['علبة ثوم مفروم (ربع كيلو)', 'العلب', 'علبة', 55],
+  ['علبة بصل مفروم (ربع كيلو)', 'العلب', 'علبة', 25],
+  ['علبة بصل جوليان (ربع كيلو)', 'العلب', 'علبة', 25],
+  ['علبة سلق جاهز على الطبخ', 'العلب', 'علبة', 40],
+  ['علبة تتبيلة فراخ مشوية', 'العلب', 'علبة', 50],
+  ['علبة تتبيلة بانية', 'العلب', 'علبة', 50],
+  ['علبة تتبيلة لحمة مشوية', 'العلب', 'علبة', 50],
+  ['علبة تتبيلة سمك', 'العلب', 'علبة', 40],
+  ['علبة تتبيلة باذنجان مخلل', 'العلب', 'علبة', 40],
+  ['علبة كرنب (نص كيلو)', 'العلب', 'علبة', 50],
+  ['علبة ورق عنب (ربع كيلو)', 'العلب', 'علبة', 40],
+  ['كيس بامية (نص كيلو)', 'أكياس الخضار', 'كيس', 50],
+  ['كيس قلقاس (نص كيلو)', 'أكياس الخضار', 'كيس', 40],
+  ['كيس ملوخية (نص كيلو)', 'أكياس الخضار', 'كيس', 45],
+  ['كيس سبانخ بالخضرة (نص كيلو)', 'أكياس الخضار', 'كيس', 45],
+  ['كيس صلصة طماطم سادة (نص كيلو)', 'أكياس الخضار', 'كيس', 45],
+  ['كيس صلصة طماطم طبيخ بالبصل (نص كيلو)', 'أكياس الخضار', 'كيس', 55],
+  ['كيس صلصة طماطم كشري (نص كيلو)', 'أكياس الخضار', 'كيس', 55],
+  ['كيس صلصة طماطم فتة (نص كيلو)', 'أكياس الخضار', 'كيس', 55],
+  ['كيس صلصة طماطم محشي بالبهارات والخضرة (كيلو)', 'أكياس الخضار', 'كيس', 130],
+  ['كيس شطة حمرا مع فلفل أحمر (نص كيلو)', 'أكياس الخضار', 'كيس', 75],
+  ['كيس خضرة محشي متقطعة ومغسولة', 'أكياس الخضار', 'كيس', 25],
+  ['طبق لحم بلدي مفروم معصج فحم (ربع كيلو)', 'الأطباق', 'طبق', 125],
+  ['طبق كفتة أرز لحم بلدي (نص كيلو)', 'الأطباق', 'طبق', 170],
+  ['طبق سمبوسة لحم فحم (15 قطعة)', 'الأطباق', 'طبق', 190],
+  ['طبق سمبوسة فراخ رانش (15 قطعة)', 'الأطباق', 'طبق', 230],
+  ['طبق جبنة ميكس (15 قطعة)', 'الأطباق', 'طبق', 130],
+  ['طبق جبنة نعناع (15 قطعة)', 'الأطباق', 'طبق', 120],
+  ['كيس مانجة قطع', 'منوعات', 'كيس', 90],
+  ['كيس كسكسي', 'منوعات', 'كيس', 60],
+  ['كيس مخروطة', 'منوعات', 'كيس', 60],
+  ['فطيرة وسط بالسمن البلدي والقشطة', 'منوعات', 'فطيرة', 130],
+  ['فطيرة كبيرة بالسمن البلدي والقشطة', 'منوعات', 'فطيرة', 180],
+  ['كيلو عيش حبة كاملة', 'منوعات', 'كيلو', 70],
+  ['علبة شوربة عدس جاهزة (كيلو إلا ربع)', 'منوعات', 'علبة', 35]
+];
+
+/* ============================== الصفحات ============================== */
+
+function doGet(e) {
+  const page = e && e.parameter && e.parameter.page === 'admin' ? 'Admin' : 'Order';
+  return HtmlService.createHtmlOutputFromFile(page)
+    .setTitle(page === 'Admin' ? 'نملية | الأدمن' : 'نملية | أوردر جديد')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1');
+}
+
+/* ============================== القايمة ============================== */
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('نملية')
+    .addItem('1. تجهيز الشيت (أول مرة)', 'setup')
+    .addItem('2. ضبط الأرقام السرية', 'setPins')
+    .addItem('3. ربط تليجرام', 'connectTelegram')
+    .addSeparator()
+    .addItem('رسالة تجربة على تليجرام', 'testTelegram')
+    .addItem('ابعت الملخص اليومي دلوقتي', 'dailySummary')
+    .addItem('ابعت تذكير مراجعة الأسعار دلوقتي', 'priceReview')
+    .addItem('روابط الصفحات', 'showLinks')
+    .addSeparator()
+    .addItem('مسح البيانات التجريبية', 'clearSampleData')
+    .addToUi();
+}
+
+function setup() {
+  const ss = SpreadsheetApp.getActive();
+  ss.setSpreadsheetTimeZone(TZ);
+
+  Object.keys(HEADERS).forEach(name => {
+    let s = ss.getSheetByName(name);
+    if (!s) s = ss.insertSheet(name);
+    s.setRightToLeft(true);
+    const h = HEADERS[name];
+    s.getRange(1, 1, 1, h.length).setValues([h])
+      .setFontWeight('bold').setBackground('#F7E1DE').setFontColor('#4A2335');
+    s.setFrozenRows(1);
+  });
+
+  // شيلنا الورقة الفاضية الافتراضية
+  ['Sheet1', 'ورقة1', 'الورقة1'].forEach(n => {
+    const s = ss.getSheetByName(n);
+    if (s && s.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(s);
+  });
+
+  // تنسيقات: الأكواد والموبايل نص عشان الصفر اللي على الشمال ما يضيعش
+  sh_(SH.PRODUCTS).getRange('A:A').setNumberFormat('@');
+  sh_(SH.PRODUCTS).getRange(1, PC.QTY).setNote('ما تعدّلش الكمية هنا بإيدك. استخدم الاستلام أو الجرد أو الهالك من صفحة الأدمن عشان كل حركة تتسجل.');
+  sh_(SH.MOVES).getRange('B:B').setNumberFormat('@');
+  sh_(SH.ITEMS).getRange('C:C').setNumberFormat('@');
+  const o = sh_(SH.ORDERS);
+  o.getRange('D:D').setNumberFormat('@');
+  o.getRange('N:O').setNumberFormat('dd/MM/yyyy hh:mm AM/PM');
+  o.getRange(2, OC.STATUS, o.getMaxRows() - 1, 1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(Object.values(STATUS), true).setAllowInvalid(false).build());
+
+  // نسب الربح الافتراضية
+  const st = sh_(SH.SETTINGS);
+  if (st.getLastRow() < 2) st.getRange(2, 1, DEFAULT_MARGINS.length, 2).setValues(DEFAULT_MARGINS);
+
+  // المناطق
+  const ar = sh_(SH.AREAS);
+  if (ar.getLastRow() < 2) {
+    ar.getRange(2, 1, SAMPLE_AREAS.length, 2).setValues(SAMPLE_AREAS.map(a => [a, 0]));
+    ar.getRange(2, 3, SAMPLE_AREAS.length, 1).insertCheckboxes().setValue(true);
+  }
+
+  // أصناف تجريبية
+  if (readProducts_().length === 0) {
+    const margins = getMargins_();
+    SAMPLE_PRODUCTS.forEach((r, i) => {
+      const code = 'P' + String(i + 1).padStart(3, '0');
+      const margin = margins[r[1]] || 0;
+      const price = suggestPrice_(r[3], margin);
+      appendProduct_([code, r[0], r[1], r[2], r[3], margin, price, r[4], r[5], true, new Date()]);
+      const p = { code, name: r[0], qty: r[4] };
+      addMove_(p, 'رصيد افتتاحي', r[4], r[3], '', 'بيانات تجريبية', 'الإعداد', '');
+      logPrice_(p, '', price, 'صنف جديد', 'الإعداد');
+    });
+    props_().setProperty('PRODUCT_NO', String(SAMPLE_PRODUCTS.length));
+  }
+  if (!props_().getProperty('ORDER_NO')) props_().setProperty('ORDER_NO', '1000');
+
+  // المشغلات: الملخص اليومي الساعة 9 الصبح، ومتابعة إلغاء الأوردر من الشيت
+  ScriptApp.getProjectTriggers().forEach(t => {
+    if (['dailySummary', 'handleEdit', 'checkReminders', 'priceReview', 'pollTelegram'].indexOf(t.getHandlerFunction()) > -1) ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('dailySummary').timeBased().atHour(9).everyDays(1).inTimezone(TZ).create();
+  ScriptApp.newTrigger('checkReminders').timeBased().everyMinutes(15).create();
+  ScriptApp.newTrigger('priceReview').timeBased().atHour(10).nearMinute(0).everyDays(1).inTimezone(TZ).create();
+  ScriptApp.newTrigger('pollTelegram').timeBased().everyMinutes(1).create();
+  ScriptApp.newTrigger('handleEdit').forSpreadsheet(ss).onEdit().create();
+
+  ss.setActiveSheet(sh_(SH.PRODUCTS));
+  SpreadsheetApp.getUi().alert('الشيت جاهز ✅\n\nالخطوة الجاية: من قايمة نملية اختار "2. ضبط الأرقام السرية".');
+}
+
+function setPins() {
+  const ui = SpreadsheetApp.getUi();
+  const a = ui.prompt('رقم الأدمن السري', 'اكتب رقم سري للأدمن (4 أرقام أو أكتر). ده ليك إنت بس:', ui.ButtonSet.OK_CANCEL);
+  if (a.getSelectedButton() !== ui.Button.OK) return;
+  const admin = a.getResponseText().trim();
+  if (!/^\d{4,}$/.test(admin)) return ui.alert('لازم 4 أرقام أو أكتر.');
+
+  const s = ui.prompt('رقم صفحة الأوردر', 'اكتب رقم سري لصفحة الأوردر (4 أرقام أو أكتر). ده للي بياخد الأوردرات، ولازم يكون مختلف عن رقم الأدمن:', ui.ButtonSet.OK_CANCEL);
+  if (s.getSelectedButton() !== ui.Button.OK) return;
+  const staff = s.getResponseText().trim();
+  if (!/^\d{4,}$/.test(staff)) return ui.alert('لازم 4 أرقام أو أكتر.');
+  if (staff === admin) return ui.alert('رقم صفحة الأوردر لازم يكون مختلف عن رقم الأدمن.');
+
+  props_().setProperties({ ADMIN_PIN: admin, STAFF_PIN: staff });
+  ui.alert('اتحفظوا ✅\n\nالخطوة الجاية: "3. ربط تليجرام".');
+}
+
+function connectTelegram() {
+  const ui = SpreadsheetApp.getUi();
+  const r = ui.prompt('ربط تليجرام', 'الصق التوكن اللي BotFather اداهولك:', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  const token = r.getResponseText().trim();
+  if (!/^\d+:[\w-]+$/.test(token)) return ui.alert('التوكن شكله مش مظبوط. انسخه تاني من BotFather.');
+  props_().setProperty('TG_TOKEN', token);
+
+  ui.alert('دلوقتي:\n1. ضيف البوت لجروب نملية على تليجرام\n2. ابعت في الجروب: /start\n3. ارجع هنا ودوس OK');
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/getUpdates', { muteHttpExceptions: true });
+  let data;
+  try { data = JSON.parse(res.getContentText()); } catch (e) { return ui.alert('تليجرام ما ردش. جرب تاني.'); }
+  if (!data.ok) return ui.alert('تليجرام رفض التوكن: ' + (data.description || ''));
+
+  const chats = data.result
+    .map(u => (u.message || u.channel_post || u.my_chat_member || {}).chat)
+    .filter(Boolean);
+  const seen = props_().getProperty('TG_SEEN_CHAT');
+  if (!chats.length && seen) chats.push(JSON.parse(seen));
+  if (!chats.length) return ui.alert('مالقيتش رسايل. اتأكد إنك ضفت البوت وبعت /start في الجروب، وجرب تاني.');
+  const groups = chats.filter(c => c.type === 'group' || c.type === 'supergroup');
+  const chat = (groups.length ? groups : chats).pop();
+  props_().setProperty('TG_CHAT', String(chat.id));
+
+  const ok = sendTelegram_('✅ نملية اتربطت بالجروب ده. هتوصلكم هنا الأوردرات وتنبيهات المخزون.');
+  ui.alert(ok ? 'تمام ✅ اتربط بـ: ' + (chat.title || chat.first_name || chat.id) : 'اتحفظ، بس الرسالة التجريبية ما وصلتش. اتأكد إن البوت لسه في الجروب.');
+}
+
+function testTelegram() {
+  const ok = sendTelegram_('🔔 رسالة تجربة من نملية');
+  SpreadsheetApp.getUi().alert(ok ? 'الرسالة وصلت ✅' : 'ما وصلتش. شغّل "3. ربط تليجرام" تاني.');
+}
+
+function showLinks() {
+  const url = ScriptApp.getService().getUrl();
+  const ui = SpreadsheetApp.getUi();
+  if (!url) return ui.alert('لسه ما عملتش نشر. من محرر السكريبت: Deploy ثم New deployment ثم Web app.');
+  ui.alert('صفحة الأوردر:\n' + url + '\n\nصفحة الأدمن:\n' + url + '?page=admin\n\nلو الرابط آخره /dev انسخ الرابط اللي آخره /exec من شاشة Deploy.');
+}
+
+function clearSampleData() {
+  const ui = SpreadsheetApp.getUi();
+  const ans = ui.alert('مسح البيانات التجريبية',
+    'هيتمسح كل اللي في: المنتجات، الحركات، الأوردرات، بنود الأوردرات، سجل الأسعار، المدفوعات.\nالمناطق والإعدادات مش هيتمسحوا.\n\nمتأكد؟', ui.ButtonSet.YES_NO);
+  if (ans !== ui.Button.YES) return;
+  clearData_();
+  ui.alert('اتمسحت ✅ ضيف أصنافك الحقيقية من صفحة الأدمن (صنف جديد، وبعدين استلام).');
+}
+
+function clearData_() {
+  [SH.PRODUCTS, SH.MOVES, SH.ORDERS, SH.ITEMS, SH.PRICES, SH.PAYMENTS].forEach(n => {
+    const s = sh_(n);
+    if (s.getLastRow() > 1) s.getRange(2, 1, s.getLastRow() - 1, s.getLastColumn()).clearContent().clearDataValidations();
+  });
+  const o = sh_(SH.ORDERS);
+  o.getRange(2, OC.STATUS, o.getMaxRows() - 1, 1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(Object.values(STATUS), true).setAllowInvalid(false).build());
+  props_().setProperties({ ORDER_NO: '1000', PRODUCT_NO: '0' });
+}
+
+// مرة واحدة: يمسح التجريبي ويضيف أصناف المنيو بأسعارها والكمية صفر
+function importMenu() {
+  if (readProducts_().some(p => MENU_PRODUCTS.some(m => m[0] === p.name))) throw new Error('أصناف المنيو متضافة قبل كده');
+  withLock_(() => {
+    clearData_();
+    const st = sh_(SH.SETTINGS);
+    if (st.getLastRow() > 1) st.getRange(2, 1, st.getLastRow() - 1, 2).clearContent();
+    st.getRange(2, 1, DEFAULT_MARGINS.length, 2).setValues(DEFAULT_MARGINS);
+    const margins = getMargins_(), now = new Date();
+    const rows = MENU_PRODUCTS.map((m, i) => ['P' + String(i + 1).padStart(3, '0'), m[0], m[1], m[2], '', margins[m[1]] || 0, m[3], 0, MENU_MIN, true, now]);
+    const s = sh_(SH.PRODUCTS);
+    s.getRange(2, 1, rows.length, rows[0].length).setValues(rows);
+    s.getRange(2, PC.ON, rows.length, 1).insertCheckboxes().setValue(true);
+    sh_(SH.PRICES).getRange(2, 1, rows.length, 7).setValues(rows.map(r => [now, r[0], r[1], '', r[6], 'منيو نملية', 'الإعداد']));
+    props_().setProperty('PRODUCT_NO', String(rows.length));
+  });
+  sendTelegram_('📋 اتضاف منيو نملية: ' + MENU_PRODUCTS.length + ' صنف بأسعارهم.\nالكميات صفر لحد ما خلود أو اسراء يعملوا الجرد من تاب "📦 الجرد" في صفحة الأوردر.');
+}
+
+/* ============================ صفحة الأوردر ============================ */
+
+function getOrderData(pin) {
+  checkStaff_(pin);
+  return { products: publicProducts_(readProducts_()), areas: readAreas_() };
+}
+
+function submitOrder(o) {
+  o = o || {};
+  checkStaff_(o.pin);
+  const staff = clean_(o.staff, 40) || 'غير معروف';
+  const phone = String(o.phone || '').replace(/\D/g, '');
+  if (phone.length < 7 || phone.length > 11) throw new Error('رقم التليفون لازم يكون من 7 لـ 11 رقم (موبايل أو أرضي)');
+  const area = readAreas_().find(a => a.name === o.area);
+  if (!area) throw new Error('اختار المنطقة');
+  let due = '';
+  if (o.due) {
+    due = new Date(Number(o.due));
+    if (isNaN(due.getTime())) throw new Error('ميعاد التوصيل مش مظبوط');
+    if (due.getTime() < Date.now() - 10 * 60000) throw new Error('ميعاد التوصيل لازم يكون بعد دلوقتي');
+    if (due.getTime() > Date.now() + 60 * 86400000) throw new Error('ميعاد التوصيل بعيد أوي');
+  }
+  const pay = o.pay || {};
+  const payType = ['cod', 'full', 'deposit'].indexOf(pay.type) > -1 ? pay.type : 'cod';
+  const payMethod = payType === 'cod' ? 'كاش عند الاستلام' : String(pay.method || '');
+  if (payType !== 'cod' && PAY_METHODS.indexOf(payMethod) < 0) throw new Error('اختار طريقة الدفع');
+  const payRef = clean_(pay.ref, 40);
+
+  const want = {};
+  (o.items || []).forEach(it => {
+    const q = Number(it.qty);
+    if (!(q > 0)) return;
+    const code = String(it.code);
+    want[code] = { qty: (want[code] ? want[code].qty : 0) + q, price: Number(it.price) };
+  });
+  const codes = Object.keys(want);
+  if (!codes.length) throw new Error('اختار صنف واحد على الأقل');
+  codes.forEach(c => {
+    if (!Number.isInteger(want[c].qty) || want[c].qty > 1000) throw new Error('كمية غير صحيحة');
+  });
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  let no, sub = 0, total, paid = 0, lines = [], lows = [];
+  try {
+    const all = readProducts_();
+    const byCode = {};
+    all.forEach(p => { byCode[p.code] = p; });
+
+    const short = [], changed = [];
+    codes.forEach(c => {
+      const p = byCode[c], w = want[c];
+      if (!p || !p.on) { short.push({ name: p ? p.name : c, available: 0 }); return; }
+      if (w.qty > p.qty) short.push({ name: p.name, available: p.qty });
+      if (w.price !== p.price) changed.push({ code: c, name: p.name, old: w.price, now: p.price });
+    });
+    if (short.length) return { ok: false, type: 'stock', short, products: publicProducts_(all) };
+    if (changed.length) {
+      const s = codes.reduce((t, c) => t + want[c].qty * byCode[c].price, 0);
+      return { ok: false, type: 'price', changed, subtotal: s, fee: area.fee, total: s + area.fee, products: publicProducts_(all) };
+    }
+
+    const preTotal = codes.reduce((t, c) => t + want[c].qty * byCode[c].price, 0) + area.fee;
+    paid = payType === 'full' ? preTotal : payType === 'deposit' ? round2_(Number(pay.amount) || 0) : 0;
+    if (payType === 'deposit' && !(paid > 0 && paid < preTotal)) throw new Error('العربون لازم يكون أكبر من صفر وأقل من الإجمالي (' + preTotal + ' ج)');
+
+    no = nextNumber_('ORDER_NO', 1000);
+    const now = new Date();
+    const itemRows = [];
+    codes.forEach(c => {
+      const p = byCode[c], q = want[c].qty, before = p.qty;
+      setQty_(p, before - q);
+      addMove_(p, 'بيع', -q, p.price, 'أوردر #' + no, '', staff, '');
+      if (before > p.min && p.qty <= p.min) lows.push(p);
+      sub += q * p.price;
+      lines.push(p.name + ' × ' + q);
+      itemRows.push([no, now, p.code, p.name, q, p.price, q * p.price]);
+    });
+    total = sub + area.fee;
+
+    sh_(SH.ORDERS).appendRow([no, now, safe_(clean_(o.name, 60)), phone, area.name, safe_(clean_(o.address, 200)),
+      lines.join('، '), sub, area.fee, total, STATUS.NEW, safe_(clean_(o.notes, 200)), safe_(staff), due, '', '', '', payMethod, paid, round2_(total - paid), payStatus_(paid, total)]);
+    if (paid > 0) sh_(SH.PAYMENTS).appendRow([now, no, paid, payMethod, safe_(payRef), safe_(staff), payType === 'full' ? 'دفع كامل مع الأوردر' : 'عربون']);
+    const is = sh_(SH.ITEMS);
+    is.getRange(is.getLastRow() + 1, 1, itemRows.length, 7).setValues(itemRows);
+    SpreadsheetApp.flush();
+    var fresh = publicProducts_(all);
+  } finally {
+    lock.releaseLock();
+  }
+
+  const msg = ['🛒 أوردر جديد #' + no, '✍️ سجّلته: ' + staff, '📍 ' + area.name, '📞 ' + phone];
+  msg.push(due ? '⏰ الميعاد: ' + fmtDue_(due) : '⚡ في أقرب وقت');
+  if (clean_(o.name, 60)) msg.push('👤 ' + clean_(o.name, 60));
+  if (clean_(o.address, 200)) msg.push('🏠 ' + clean_(o.address, 200));
+  msg.push('');
+  lines.forEach(l => msg.push('• ' + l));
+  msg.push('', '💰 الإجمالي: ' + total + ' ج' + (area.fee ? ' (منها توصيل ' + area.fee + ')' : ''));
+  msg.push(payLine_(payMethod, paid, total) + (payRef ? ' · رقم العملية ' + payRef : ''));
+  if (clean_(o.notes, 200)) msg.push('📝 ' + clean_(o.notes, 200));
+  sendTelegram_(msg.join('\n'));
+  if (lows.length) sendTelegram_(lowText_(lows));
+
+  return { ok: true, orderNo: no, total, products: fresh };
+}
+
+/* ===================== متابعة التوصيل (خلود واسراء) ===================== */
+
+function getOpenOrders(pin) {
+  checkStaff_(pin);
+  return openOrders_();
+}
+
+function staffUpdateOrder(pin, d) {
+  checkStaff_(pin);
+  d = d || {};
+  const staff = clean_(d.staff, 40) || 'غير معروف';
+  let text = '';
+  withLock_(() => {
+    const r = findOrderRow_(d.no);
+    const s = sh_(SH.ORDERS);
+    const cur = s.getRange(r, 1, 1, OC.PAY_STATUS).getValues()[0];
+    const st = String(cur[OC.STATUS - 1]);
+    if (st === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى');
+    if (st === STATUS.DONE) throw new Error('الأوردر ده اتسلم خلاص');
+    const head = 'أوردر #' + d.no + ' · ' + cur[OC.AREA - 1];
+    if (d.action === 'out') {
+      s.getRange(r, OC.STATUS).setValue(STATUS.OUT);
+      text = '🛵 ' + head + ' خرج للتوصيل\n✍️ سجّلته: ' + staff;
+    } else if (d.action === 'delivered') {
+      const now = new Date();
+      const bal = balanceOf_(cur);
+      const got = round2_(Number(d.collected) || 0);
+      if (got < 0 || got > bal) throw new Error('المبلغ المحصّل لازم يكون بين 0 و ' + bal + ' ج');
+      let payNote = '';
+      if (got > 0) {
+        const m = PAY_METHODS.indexOf(d.method) > -1 ? d.method : 'كاش';
+        recordPayment_(r, cur, got, m, clean_(d.ref, 40), staff, 'تحصيل عند الاستلام');
+        payNote = '\n💵 اتحصّل ' + got + ' ج (' + m + ')';
+      }
+      const left = round2_(bal - got);
+      s.getRange(r, OC.STATUS).setValue(STATUS.DONE);
+      s.getRange(r, OC.DELIVERED).setValue(now);
+      text = '✅ ' + head + ' اتسلم\n✍️ سجّلته: ' + staff + '\n🕒 ' + fmtDue_(now) + payNote + (left > 0 ? '\n⚠️ لسه باقي على العميلة ' + left + ' ج' : '\n💳 الحساب خالص');
+    } else if (d.action === 'postpone') {
+      const due = new Date(Number(d.due));
+      if (isNaN(due.getTime()) || due.getTime() < Date.now() - 10 * 60000) throw new Error('اختار ميعاد جديد بعد دلوقتي');
+      const reason = clean_(d.reason, 100) || 'من غير سبب';
+      const old = cur[OC.DUE - 1] instanceof Date ? fmtDue_(cur[OC.DUE - 1]) : 'في أقرب وقت';
+      const log = String(cur[OC.POSTPONES - 1] || '');
+      const entry = fmtDue_(new Date()) + ': من ' + old + ' لـ ' + fmtDue_(due) + ' (' + reason + ') ' + staff;
+      s.getRange(r, OC.STATUS).setValue(STATUS.LATER);
+      s.getRange(r, OC.DUE).setValue(due);
+      s.getRange(r, OC.POSTPONES).setValue(safe_(log ? log + '\n' + entry : entry));
+      s.getRange(r, OC.REMINDED).setValue('');
+      text = '⏰ ' + head + ' اتأجل\n✍️ سجّلته: ' + staff + '\nالميعاد الجديد: ' + fmtDue_(due) + '\nالسبب: ' + reason;
+    } else {
+      throw new Error('عملية غير معروفة');
+    }
+  });
+  sendTelegram_(text);
+  return openOrders_();
+}
+
+// الجرد من صفحة الأوردر: خلود أو اسراء يكتبوا العدد الموجود فعلا
+function staffCount(pin, d) {
+  checkStaff_(pin);
+  d = d || {};
+  const staff = clean_(d.staff, 40) || 'غير معروف';
+  const list = Array.isArray(d.items) ? d.items.slice(0, 500) : [];
+  const lines = [];
+  withLock_(() => {
+    const all = readProducts_();
+    list.forEach(x => {
+      const p = all.find(q => q.code === String(x.code));
+      const actual = Number(x.actual);
+      if (!p || x.actual === '' || x.actual == null || !(actual >= 0) || actual > 100000) return;
+      const diff = round2_(actual - p.qty);
+      if (diff === 0) return;
+      lines.push('• ' + p.name + ': ' + p.qty + ' ← ' + round2_(actual));
+      setQty_(p, actual);
+      addMove_(p, 'جرد', diff, p.cost, '', 'جرد من صفحة الأوردر', staff, '');
+    });
+  });
+  if (lines.length) sendTelegram_('📦 جرد · ' + lines.length + ' صنف\n✍️ سجّلته: ' + staff + '\n\n' + lines.join('\n'));
+  return { changed: lines.length, products: publicProducts_(readProducts_()) };
+}
+
+function checkReminders() {
+  const msgs = [];
+  withLock_(() => {
+    const now = Date.now();
+    const s = sh_(SH.ORDERS);
+    readOrders_().forEach(o => {
+      if (o.status === STATUS.DONE || o.status === STATUS.CANCEL) return;
+      const flags = o.reminded ? o.reminded.split(',') : [];
+      const add = [];
+      const head = 'أوردر #' + o.no + ' · ' + o.area + ' · 📞 ' + o.phone;
+      if (o.due) {
+        const t = o.due.getTime();
+        if (flags.indexOf('pre') < 0 && now >= t - REMIND_BEFORE_MIN * 60000 && now < t) {
+          add.push('pre');
+          msgs.push('🔔 تذكير: ' + head + '\nميعاده ' + fmtDue_(o.due) + ' (فاضل ' + Math.max(1, Math.round((t - now) / 60000)) + ' دقيقة)\n• ' + o.items + (o.balance > 0 ? '\n💵 يتحصّل ' + o.balance + ' ج' : '\n💳 مدفوع'));
+        }
+        if (flags.indexOf('late') < 0 && now >= t + LATE_AFTER_MIN * 60000) {
+          add.push('late');
+          msgs.push('⚠️ متأخر: ' + head + '\nكان ميعاده ' + fmtDue_(o.due) + ' ولسه ما اتسلمش. لو اتأجل سجّلوا التأجيل من صفحة الأوردر.');
+        }
+      } else if (o.date instanceof Date && flags.indexOf('late') < 0 && now >= o.date.getTime() + ASAP_LATE_HOURS * 3600000) {
+        add.push('late');
+        msgs.push('⚠️ متأخر: ' + head + '\nاتسجل ' + fmtDue_(o.date) + ' ولسه ما اتسلمش.');
+      }
+      if (add.length) s.getRange(o.row, OC.REMINDED).setValue(flags.concat(add).join(','));
+    });
+  });
+  msgs.forEach(t => sendTelegram_(t));
+}
+
+function findOrderRow_(no) {
+  const s = sh_(SH.ORDERS);
+  const n = s.getLastRow() - 1;
+  if (n < 1) throw new Error('الأوردر مش موجود');
+  const i = s.getRange(2, OC.NO, n, 1).getValues().findIndex(r => Number(r[0]) === Number(no));
+  if (i < 0) throw new Error('الأوردر مش موجود');
+  return i + 2;
+}
+
+function readOrders_() {
+  const s = sh_(SH.ORDERS);
+  const n = s.getLastRow() - 1;
+  if (n < 1) return [];
+  return s.getRange(2, 1, n, Math.min(OC.REFUNDED, s.getMaxColumns())).getValues().map((r, i) => ({
+    row: i + 2,
+    no: Number(r[OC.NO - 1]),
+    date: r[OC.DATE - 1],
+    name: String(r[OC.NAME - 1]),
+    phone: String(r[OC.PHONE - 1]),
+    area: String(r[OC.AREA - 1]),
+    address: String(r[OC.ADDR - 1]),
+    items: String(r[OC.ITEMS - 1]),
+    total: Number(r[OC.TOTAL - 1]) || 0,
+    status: String(r[OC.STATUS - 1]),
+    notes: String(r[OC.NOTES - 1]),
+    by: String(r[OC.BY - 1]),
+    due: r[OC.DUE - 1] instanceof Date ? r[OC.DUE - 1] : null,
+    delivered: r[OC.DELIVERED - 1] instanceof Date ? r[OC.DELIVERED - 1] : null,
+    postpones: String(r[OC.POSTPONES - 1] || ''),
+    reminded: String(r[OC.REMINDED - 1] || ''),
+    payMethod: String(r[OC.PAY_METHOD - 1] || ''),
+    paid: Number(r[OC.PAID - 1]) || 0,
+    balance: balanceOf_(r),
+    payStatus: String(r[OC.PAY_STATUS - 1] || ''),
+    cancelReason: String(r[OC.CANCEL_REASON - 1] || ''),
+    refunded: String(r[OC.REFUNDED - 1] || '')
+  })).filter(o => o.no);
+}
+
+function sortKey_(o) { return o.due ? o.due.getTime() : (o.date instanceof Date ? o.date.getTime() : 0); }
+
+function orderView_(o) {
+  const target = o.due ? o.due.getTime() : (o.date instanceof Date ? o.date.getTime() + ASAP_LATE_HOURS * 3600000 : 0);
+  return {
+    no: o.no, name: o.name, phone: o.phone, area: o.area, address: o.address, items: o.items, total: o.total,
+    status: o.status, notes: o.notes, by: o.by,
+    time: o.date instanceof Date ? Utilities.formatDate(o.date, TZ, 'dd/MM HH:mm') : '',
+    due: o.due ? o.due.getTime() : 0,
+    dueText: o.due ? fmtDue_(o.due) : 'في أقرب وقت',
+    deliveredText: o.delivered ? fmtDue_(o.delivered) : '',
+    postpones: o.postpones,
+    payMethod: o.payMethod, paid: o.paid, balance: o.balance, payStatus: o.payStatus,
+    cancelReason: o.cancelReason, refunded: o.refunded,
+    late: !!target && Date.now() > target && o.status !== STATUS.DONE && o.status !== STATUS.CANCEL
+  };
+}
+
+function openOrders_() {
+  return readOrders_()
+    .filter(o => o.status !== STATUS.DONE && o.status !== STATUS.CANCEL)
+    .sort((a, b) => sortKey_(a) - sortKey_(b))
+    .map(orderView_);
+}
+
+/* ============================ صفحة الأدمن ============================ */
+
+function addPayment(pin, no, amount, method) {
+  checkAdmin_(pin);
+  amount = round2_(Number(amount) || 0);
+  if (PAY_METHODS.indexOf(method) < 0) throw new Error('اختار طريقة الدفع');
+  let left;
+  withLock_(() => {
+    const r = findOrderRow_(no);
+    const cur = sh_(SH.ORDERS).getRange(r, 1, 1, OC.PAY_STATUS).getValues()[0];
+    if (String(cur[OC.STATUS - 1]) === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى');
+    const bal = balanceOf_(cur);
+    if (!(amount > 0) || amount > bal) throw new Error('المبلغ لازم يكون أكبر من صفر ومش أكتر من الباقي (' + bal + ' ج)');
+    left = recordPayment_(r, cur, amount, method, '', 'الأدمن', 'دفعة');
+  });
+  sendTelegram_('💰 دفعة على أوردر #' + no + ': ' + amount + ' ج (' + method + ')' + (left > 0 ? '\nالباقي: ' + left + ' ج' : '\n💳 الحساب خالص'));
+  return adminData_();
+}
+
+function adminData(pin) {
+  checkAdmin_(pin);
+  return adminData_();
+}
+
+// الأوردرات والملغية والحسابات في فترة يختارها الأدمن (حسب يوم تسجيل الأوردر)
+function adminRange(pin, from, to) {
+  checkAdmin_(pin);
+  const ok = s => /^\d{4}-\d{2}-\d{2}$/.test(s);
+  from = String(from || '').trim(); to = String(to || '').trim() || from;
+  if (!ok(from) || !ok(to)) throw new Error('اختار التاريخ صح');
+  if (from > to) { const x = from; from = to; to = x; }
+  const all = readOrders_(), orders = [], cancelled = [];
+  all.forEach(o => {
+    const k = dayKey_(o.date);
+    if (!k || k < from || k > to) return;
+    (o.status === STATUS.CANCEL ? cancelled : orders).push(orderView_(o));
+  });
+  orders.reverse(); cancelled.reverse();
+  return {
+    from, to,
+    orders: orders.slice(0, 300), cancelled: cancelled.slice(0, 300),
+    totalOrders: orders.length, totalCancelled: cancelled.length,
+    summary: summary_(all, [from, to]).range
+  };
+}
+
+function addProduct(pin, d) {
+  checkAdmin_(pin);
+  d = d || {};
+  const name = clean_(d.name, 60);
+  if (!name) throw new Error('اكتب اسم الصنف');
+  const margins = getMargins_();
+  if (!(d.cat in margins)) throw new Error('اختار الفئة');
+  const unit = clean_(d.unit, 20) || 'كيلو';
+  const cost = Number(d.cost), price = Number(d.price);
+  const margin = Number(d.margin) >= 0 ? Number(d.margin) : margins[d.cat];
+  const min = Number(d.min) >= 0 ? Number(d.min) : 0;
+  if (!(cost > 0)) throw new Error('اكتب سعر الشرا');
+  if (!(price > 0)) throw new Error('اكتب سعر البيع');
+
+  withLock_(() => {
+    const all = readProducts_();
+    if (all.some(p => p.name === name)) throw new Error('فيه صنف بنفس الاسم');
+    let code;
+    do { code = 'P' + String(nextNumber_('PRODUCT_NO', 0)).padStart(3, '0'); } while (all.some(p => p.code === code));
+    appendProduct_([code, safe_(name), d.cat, safe_(unit), cost, margin, price, 0, min, true, new Date()]);
+    logPrice_({ code, name }, '', price, 'صنف جديد', 'الأدمن');
+  });
+  return adminData_();
+}
+
+function receiveStock(pin, d) {
+  checkAdmin_(pin);
+  d = d || {};
+  const qty = Number(d.qty), cost = Number(d.cost);
+  if (!(qty > 0) || qty > 100000) throw new Error('اكتب الكمية');
+  if (!(cost > 0)) throw new Error('اكتب سعر الشرا');
+  const expiry = parseDate_(d.expiry);
+  const msg = [];
+  withLock_(() => {
+    const p = findProduct_(d.code);
+    setQty_(p, p.qty + qty);
+    if (cost !== p.cost) {
+      sh_(SH.PRODUCTS).getRange(p.row, PC.COST).setValue(cost);
+      p.cost = cost;
+    }
+    addMove_(p, 'استلام', qty, cost, '', '', 'الأدمن', expiry || '');
+    msg.push('📦 استلام: ' + qty + ' ' + p.unit + ' ' + p.name + ' بسعر شرا ' + cost + ' ج', 'الرصيد بقى: ' + p.qty);
+    const np = Number(d.newPrice);
+    if (np > 0 && np !== p.price) {
+      changePrice_(p, np, 'استلام بسعر شرا جديد');
+      msg.push('🏷️ سعر البيع بقى ' + np + ' ج');
+    }
+  });
+  sendTelegram_(msg.join('\n'));
+  return adminData_();
+}
+
+function updatePrices(pin, list) {
+  checkAdmin_(pin);
+  const changes = [];
+  withLock_(() => {
+    const all = readProducts_();
+    (list || []).forEach(x => {
+      const p = all.find(q => q.code === String(x.code));
+      const np = Number(x.price);
+      if (!p || !(np > 0) || np === p.price) return;
+      changes.push(p.name + ': ' + p.price + ' ← ' + np);
+      changePrice_(p, np, 'تعديل يدوي');
+    });
+  });
+  if (changes.length) sendTelegram_('🏷️ تعديل أسعار\n' + changes.map(c => '• ' + c).join('\n'));
+  return adminData_();
+}
+
+function updateProduct(pin, d) {
+  checkAdmin_(pin);
+  d = d || {};
+  const name = clean_(d.name, 60);
+  if (!name) throw new Error('اكتب اسم الصنف');
+  const margins = getMargins_();
+  if (!(d.cat in margins)) throw new Error('اختار الفئة');
+  withLock_(() => {
+    const p = findProduct_(d.code);
+    if (readProducts_().some(q => q.name === name && q.code !== p.code)) throw new Error('فيه صنف تاني بنفس الاسم');
+    const s = sh_(SH.PRODUCTS);
+    s.getRange(p.row, PC.NAME, 1, 3).setValues([[safe_(name), d.cat, safe_(clean_(d.unit, 20) || p.unit)]]);
+    if (Number(d.margin) >= 0) s.getRange(p.row, PC.MARGIN).setValue(Number(d.margin));
+    if (Number(d.min) >= 0) s.getRange(p.row, PC.MIN).setValue(Number(d.min));
+    if (Number(d.cost) > 0) s.getRange(p.row, PC.COST).setValue(Number(d.cost));
+    s.getRange(p.row, PC.UPDATED).setValue(new Date());
+  });
+  return adminData_();
+}
+
+function toggleProduct(pin, code) {
+  checkAdmin_(pin);
+  withLock_(() => {
+    const p = findProduct_(code);
+    sh_(SH.PRODUCTS).getRange(p.row, PC.ON).setValue(!p.on);
+  });
+  return adminData_();
+}
+
+function recordWaste(pin, d) {
+  checkAdmin_(pin);
+  d = d || {};
+  const qty = Number(d.qty);
+  const reason = clean_(d.reason, 60) || 'هالك';
+  if (!(qty > 0)) throw new Error('اكتب الكمية');
+  let text, low;
+  withLock_(() => {
+    const p = findProduct_(d.code);
+    if (qty > p.qty) throw new Error('الكمية أكبر من الرصيد (' + p.qty + ')');
+    const before = p.qty;
+    setQty_(p, p.qty - qty);
+    addMove_(p, 'هالك', -qty, p.cost, '', reason, 'الأدمن', '');
+    text = '🗑️ هالك: ' + qty + ' ' + p.unit + ' ' + p.name + ' (' + reason + ')\nالخسارة: ' + round2_(qty * p.cost) + ' ج · الرصيد: ' + p.qty;
+    if (before > p.min && p.qty <= p.min) low = p;
+  });
+  sendTelegram_(text);
+  if (low) sendTelegram_(lowText_([low]));
+  return adminData_();
+}
+
+function recordCount(pin, d) {
+  checkAdmin_(pin);
+  d = d || {};
+  const actual = Number(d.actual);
+  if (d.actual === '' || d.actual == null || !(actual >= 0)) throw new Error('اكتب الكمية الموجودة فعلًا');
+  let text = '';
+  withLock_(() => {
+    const p = findProduct_(d.code);
+    const diff = round2_(actual - p.qty);
+    if (diff === 0) return;
+    setQty_(p, actual);
+    addMove_(p, 'جرد', diff, p.cost, '', 'فرق جرد', 'الأدمن', '');
+    text = '📋 جرد ' + p.name + ': الفرق ' + (diff > 0 ? '+' : '') + diff + ' ' + p.unit + ' · الرصيد: ' + actual;
+  });
+  if (text) sendTelegram_(text);
+  return adminData_();
+}
+
+function setOrderStatus(pin, no, status, reason, note) {
+  checkAdmin_(pin);
+  if (Object.values(STATUS).indexOf(status) < 0) throw new Error('حالة غير معروفة');
+  let why = '';
+  if (status === STATUS.CANCEL) {
+    reason = clean_(reason, 60); note = clean_(note, 150);
+    if (CANCEL_REASONS.indexOf(reason) < 0) throw new Error('اختار سبب الإلغاء');
+    if (reason === CANCEL_OTHER && !note) throw new Error('اكتب سبب الإلغاء');
+    why = reason + (note ? ': ' + note : '');
+  }
+  let cancelled = false, refund = 0;
+  withLock_(() => {
+    const s = sh_(SH.ORDERS);
+    const n = s.getLastRow() - 1;
+    if (n < 1) throw new Error('الأوردر مش موجود');
+    const nos = s.getRange(2, OC.NO, n, 1).getValues();
+    const i = nos.findIndex(r => Number(r[0]) === Number(no));
+    if (i < 0) throw new Error('الأوردر مش موجود');
+    const cell = s.getRange(i + 2, OC.STATUS);
+    const old = String(cell.getValue());
+    if (old === status) return;
+    if (old === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى ومينفعش يرجع. اعمل أوردر جديد.');
+    if (status === STATUS.CANCEL) { cancelOrderStock_(no, 'الأدمن'); cancelled = true; refund = Number(s.getRange(i + 2, OC.PAID).getValue()) || 0; ensureCancelCol_(s); s.getRange(i + 2, OC.CANCEL_REASON).setValue(safe_(why + ' · ' + fmtDue_(new Date()))); }
+    cell.setValue(status);
+    if (status === STATUS.DONE) s.getRange(i + 2, OC.DELIVERED).setValue(new Date());
+  });
+  if (cancelled) sendTelegram_('❌ أوردر #' + no + ' اتلغى والكميات رجعت المخزون' + '\n📝 السبب: ' + why + (refund ? '\n💸 العميلة كانت دافعة ' + refund + ' ج، لازم يترجعولها' : ''));
+  return adminData_();
+}
+
+/* ======================== إلغاء من الشيت نفسه ======================== */
+
+// لما الفلوس اللي العميلة دفعتها في أوردر ملغي ترجعلها. بتتسجل في عمود 23 "الفلوس اترجعت"
+function markRefunded(pin, no, method) {
+  checkAdmin_(pin);
+  method = clean_(method, 30);
+  if (PAY_METHODS.indexOf(method) < 0) throw new Error('اختار الفلوس رجعت إزاي');
+  let paid = 0;
+  withLock_(() => {
+    const s = sh_(SH.ORDERS);
+    const n = s.getLastRow() - 1;
+    if (n < 1) throw new Error('الأوردر مش موجود');
+    const i = s.getRange(2, OC.NO, n, 1).getValues().findIndex(r => Number(r[0]) === Number(no));
+    if (i < 0) throw new Error('الأوردر مش موجود');
+    if (String(s.getRange(i + 2, OC.STATUS).getValue()) !== STATUS.CANCEL) throw new Error('الأوردر ده مش ملغي');
+    paid = Number(s.getRange(i + 2, OC.PAID).getValue()) || 0;
+    if (paid <= 0) throw new Error('العميلة مكانتش دافعة حاجة في الأوردر ده');
+    ensureRefundCol_(s);
+    const c = s.getRange(i + 2, OC.REFUNDED);
+    if (String(c.getValue()).trim()) throw new Error('الفلوس دي متسجل إنها اترجعت قبل كده');
+    c.setValue(paid + ' ج · ' + method + ' · ' + Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm'));
+  });
+  sendTelegram_('💸 فلوس أوردر #' + no + ' الملغي اترجعت للعميلة: ' + paid + ' ج (' + method + ')');
+  return adminData_();
+}
+
+function handleEdit(e) {
+  if (!e || !e.range) return;
+  const r = e.range, s = r.getSheet();
+  if (s.getName() !== SH.ORDERS || r.getColumn() !== OC.STATUS || r.getRow() < 2) return;
+  if (r.getNumRows() !== 1 || r.getNumColumns() !== 1) return;
+  const oldV = e.oldValue, newV = e.value;
+  if (newV === STATUS.DONE && oldV !== STATUS.DONE) s.getRange(r.getRow(), OC.DELIVERED).setValue(new Date());
+  if (oldV === STATUS.CANCEL && newV !== STATUS.CANCEL) {
+    r.setValue(STATUS.CANCEL);
+    SpreadsheetApp.getActive().toast('الأوردر الملغي ما ينفعش يرجع. اعمل أوردر جديد.');
+    return;
+  }
+  if (newV === STATUS.CANCEL && oldV !== STATUS.CANCEL) {
+    const no = s.getRange(r.getRow(), OC.NO).getValue();
+    withLock_(() => cancelOrderStock_(no, 'من الشيت'));
+    const why = cancelReasonFromSheet_(s, r.getRow());
+    sendTelegram_('❌ أوردر #' + no + ' اتلغى والكميات رجعت المخزون' + '\n📝 السبب: ' + why);
+    SpreadsheetApp.getActive().toast('اتلغى أوردر #' + no + ' والكميات رجعت');
+  }
+}
+
+/* ============================ الملخص اليومي ============================ */
+
+function dailySummary() {
+  const products = readProducts_().filter(p => p.on);
+  const low = products.filter(p => p.qty <= p.min);
+  const tz = d => Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
+  const todayK = tz(new Date());
+  const yK = tz(new Date(Date.now() - 86400000));
+  const in2K = tz(new Date(Date.now() + 2 * 86400000));
+
+  let count = 0, sales = 0;
+  const o = sh_(SH.ORDERS), on = o.getLastRow() - 1;
+  if (on > 0) o.getRange(2, 1, on, OC.STATUS).getValues().forEach(r => {
+    if (dayKey_(r[OC.DATE - 1]) === yK && r[OC.STATUS - 1] !== STATUS.CANCEL) { count++; sales += Number(r[OC.TOTAL - 1]) || 0; }
+  });
+
+  const inStock = {};
+  products.forEach(p => { if (p.qty > 0) inStock[p.code] = p; });
+  const exp = {};
+  const m = sh_(SH.MOVES), mn = m.getLastRow() - 1;
+  if (mn > 0) m.getRange(2, 1, mn, MC.EXPIRY).getValues().forEach(r => {
+    const k = dayKey_(r[MC.EXPIRY - 1]);
+    if (r[3] === 'استلام' && k && k <= in2K && inStock[String(r[1])]) {
+      const prev = exp[r[1]];
+      if (!prev || k < prev) exp[r[1]] = k;
+    }
+  });
+
+  const out = ['☀️ ملخص نملية · ' + todayK, '', '📊 امبارح: ' + count + ' أوردر · ' + sales + ' ج'];
+  out.push('', low.length ? '⚠️ أصناف قربت تخلص:' : '✅ مفيش أصناف قربت تخلص');
+  low.forEach(p => out.push('• ' + p.name + ': ' + p.qty + ' ' + p.unit + ' (الحد ' + p.min + ')'));
+  const ek = Object.keys(exp);
+  if (ek.length) {
+    out.push('', '⏳ صلاحية قربت تخلص:');
+    ek.forEach(c => out.push('• ' + inStock[c].name + ': ' + exp[c] + (exp[c] < todayK ? ' (خلصت!)' : '')));
+  }
+  const allOrders = readOrders_().filter(o => o.status !== STATUS.DONE && o.status !== STATUS.CANCEL);
+  const todays = allOrders.filter(o => o.due && dayKey_(o.due) === todayK).sort((a, b) => sortKey_(a) - sortKey_(b));
+  if (todays.length) {
+    out.push('', '📅 حجوزات النهارده:');
+    todays.forEach(o => out.push('• ' + fmtTime_(o.due) + ' · #' + o.no + ' · ' + o.area + ' · ' + o.items));
+  }
+  const pending = allOrders.filter(o => (o.due ? dayKey_(o.due) : dayKey_(o.date)) < todayK);
+  if (pending.length) {
+    out.push('', '❗ أوردرات قديمة لسه ما اتسلمتش:');
+    pending.forEach(o => out.push('• #' + o.no + ' · ' + o.area + ' · ' + (o.due ? fmtDue_(o.due) : 'اتسجل ' + dayKey_(o.date))));
+  }
+  const byM = {};
+  const pay = sh_(SH.PAYMENTS), pn = pay.getLastRow() - 1;
+  if (pn > 0) pay.getRange(2, 1, pn, 4).getValues().forEach(r => {
+    if (dayKey_(r[0]) === yK) byM[r[3]] = round2_((byM[r[3]] || 0) + (Number(r[2]) || 0));
+  });
+  const mk = Object.keys(byM);
+  out.push('', mk.length ? '💰 تحصيل امبارح: ' + mk.map(k => k + ' ' + byM[k] + ' ج').join(' · ') : '💰 مفيش تحصيل امبارح');
+  // الفلوس اللي اترجعت امبارح من أوردرات ملغية بتتطرح من التحصيل
+  const rf = refundsOn_(yK);
+  if (rf.length) {
+    const got = round2_(mk.reduce((t, k) => t + byM[k], 0)), back = round2_(rf.reduce((t, x) => t + x.amount, 0));
+    out.push('↩️ اترجع امبارح من أوردرات ملغية: ' + rf.map(x => '#' + x.no + ' ' + x.amount + ' ج (' + x.method + ')').join(' · '));
+    out.push('💵 صافي التحصيل امبارح: ' + round2_(got - back) + ' ج');
+  }
+  const debts = readOrders_().filter(o => o.status === STATUS.DONE && o.balance > 0);
+  if (debts.length) out.push('🧾 فلوس لسه على عملاء: ' + round2_(debts.reduce((t, o) => t + o.balance, 0)) + ' ج (' + debts.length + ' أوردر)');
+  sendTelegram_(out.join('\n'));
+}
+
+/* ========================= تذكير مراجعة الأسعار ========================= */
+
+function priceReview() {
+  const list = readProducts_().filter(p => p.on);
+  if (!list.length) return;
+  const out = ['🏷️ مراجعة الأسعار · ' + fmtDue_(new Date()).split(' ').slice(0, 2).join(' '),
+    'راجعوا أسعار السوق النهارده. لو سعر شرا أو بيع اتغير، عدّلوه من صفحة الأدمن (الأسعار أو الاستلام).', ''];
+  const low = [];
+  list.forEach(p => {
+    const s = suggestPrice_(p.cost, p.margin);
+    out.push('• ' + p.name + ': بيع ' + p.price + ' ج' + (p.cost > 0 ? ' · شرا ' + p.cost + ' ج' : ''));
+    if (p.cost > 0 && p.price < s) low.push('• ' + p.name + ': ' + p.price + ' ج، والمقترح ' + s + ' ج (ربح ' + p.margin + '%)');
+  });
+  if (low.length) out.push('', '⚠️ أسعار أقل من نسبة الربح:', ...low);
+  out.push('', '🔗 ' + ADMIN_URL);
+  sendTelegram_(out.join('\n'));
+}
+
+/* ====================== رد البوت على لينك InstaPay ====================== */
+
+function pollTelegram() {
+  const token = props_().getProperty('TG_TOKEN');
+  if (!token) return;
+  let chat = props_().getProperty('TG_CHAT');
+  const offset = Number(props_().getProperty('TG_OFFSET')) || 0;
+  let data;
+  try {
+    const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/getUpdates?timeout=0' + (offset ? '&offset=' + offset : ''), { muteHttpExceptions: true });
+    data = JSON.parse(res.getContentText());
+  } catch (e) { return; }
+  if (!data.ok || !data.result.length) return;
+  let next = offset;
+  data.result.forEach(u => {
+    next = Math.max(next, u.update_id + 1);
+    const m = u.message;
+    if (!m || !m.chat) return;
+    // الجروب بيتحول لـ supergroup لما حد يتعمل أدمن، والـ id بيتغير
+    if (m.migrate_to_chat_id && String(m.chat.id) === String(chat)) chat = String(m.migrate_to_chat_id);
+    if (m.migrate_from_chat_id && String(m.migrate_from_chat_id) === String(chat)) chat = String(m.chat.id);
+    if (chat !== props_().getProperty('TG_CHAT')) props_().setProperty('TG_CHAT', chat);
+    // لو الجروب اتحول supergroup والرقم القديم لسه متسجل، خد الرقم الجديد
+    if (m.chat.type === 'supergroup' && !String(chat).startsWith('-100') && String(m.chat.id) !== String(chat)) {
+      chat = String(m.chat.id);
+      props_().setProperty('TG_CHAT', chat);
+    }
+    if (m.chat.type === 'group' || m.chat.type === 'supergroup') {
+      props_().setProperty('TG_SEEN_CHAT', JSON.stringify({ id: m.chat.id, type: m.chat.type, title: m.chat.title || '' }));
+    }
+    if (!m.text || (m.from && m.from.is_bot)) return;
+    const allowed = ['private', 'group', 'supergroup'].indexOf(m.chat.type) > -1;
+    if (allowed && isInstaAsk_(m.text)) sendTelegramTo_(m.chat.id, INSTAPAY_REPLY, m.message_id);
+  });
+  props_().setProperty('TG_OFFSET', String(next));
+}
+
+function isInstaAsk_(text) {
+  const t = String(text).toLowerCase().replace(/[أإآ]/g, 'ا');
+  if (/جرام|gram/.test(t)) return false;
+  return INSTAPAY_WORDS.some(w => t.indexOf(w) > -1);
+}
+
+function sendTelegramTo_(chatId, text, replyTo) {
+  const token = props_().getProperty('TG_TOKEN');
+  if (!token) return false;
+  const body = { chat_id: chatId, text: text };
+  if (replyTo) body.reply_to_message_id = replyTo;
+  try {
+    const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
+      method: 'post', contentType: 'application/json', payload: JSON.stringify(body), muteHttpExceptions: true
+    });
+    return res.getResponseCode() === 200;
+  } catch (e) {
+    return false;
+  }
+}
+
+/* ============================== أدوات ============================== */
+
+function props_() { return PropertiesService.getScriptProperties(); }
+
+function sh_(name) {
+  const s = SpreadsheetApp.getActive().getSheetByName(name);
+  if (!s) throw new Error('شيت "' + name + '" مش موجود. شغّل "تجهيز الشيت" من قايمة نملية.');
+  return s;
+}
+
+function safe_(v) { return (typeof v === 'string' && /^[=+\-@]/.test(v)) ? "'" + v : v; }
+function clean_(v, max) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max || 100); }
+function today_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'); }
+function dayKey_(d) { return d instanceof Date ? Utilities.formatDate(d, TZ, 'yyyy-MM-dd') : ''; }
+function round2_(n) { return Math.round(n * 100) / 100; }
+function suggestPrice_(cost, margin) { return Math.ceil(cost * (1 + margin / 100) / 5) * 5; }
+
+function fmtTime_(d) {
+  const h = Number(Utilities.formatDate(d, TZ, 'H'));
+  return ((h % 12) || 12) + ':' + Utilities.formatDate(d, TZ, 'mm') + (h < 12 ? ' ص' : ' م');
+}
+
+function fmtDue_(d) {
+  const days = ['الاتنين', 'التلات', 'الأربع', 'الخميس', 'الجمعة', 'السبت', 'الحد'];
+  return days[Number(Utilities.formatDate(d, TZ, 'u')) - 1] + ' ' + Utilities.formatDate(d, TZ, 'dd/MM') + ' ' + fmtTime_(d);
+}
+
+function payStatus_(paid, total) { return paid >= total ? PAY.FULL : paid > 0 ? PAY.PART : PAY.NONE; }
+
+function balanceOf_(r) {
+  const total = Number(r[OC.TOTAL - 1]) || 0;
+  const b = r[OC.BALANCE - 1];
+  return b === '' || b == null ? round2_(total - (Number(r[OC.PAID - 1]) || 0)) : Number(b) || 0;
+}
+
+function payLine_(method, paid, total) {
+  if (paid >= total) return '💳 مدفوع كامل (' + method + ')';
+  if (paid > 0) return '💳 عربون ' + paid + ' ج (' + method + ') · الباقي ' + round2_(total - paid) + ' ج يتحصّل عند الاستلام';
+  return '💵 كاش عند الاستلام · يتحصّل ' + total + ' ج';
+}
+
+function recordPayment_(row, cur, amount, method, ref, by, note) {
+  const total = Number(cur[OC.TOTAL - 1]) || 0;
+  const paid = round2_((Number(cur[OC.PAID - 1]) || 0) + amount);
+  const old = String(cur[OC.PAY_METHOD - 1] || '');
+  const methods = old && old !== 'كاش عند الاستلام' ? old.split(' + ') : [];
+  if (methods.indexOf(method) < 0) methods.push(method);
+  sh_(SH.ORDERS).getRange(row, OC.PAY_METHOD, 1, 4).setValues([[methods.join(' + '), paid, round2_(total - paid), payStatus_(paid, total)]]);
+  sh_(SH.PAYMENTS).appendRow([new Date(), Number(cur[OC.NO - 1]), amount, method, safe_(ref || ''), safe_(by || ''), note || '']);
+  return round2_(total - paid);
+}
+
+function parseDate_(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12) : null;
+}
+
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+function nextNumber_(key, start) {
+  const p = props_();
+  const n = (Number(p.getProperty(key)) || start) + 1;
+  p.setProperty(key, String(n));
+  return n;
+}
+
+function checkStaff_(pin) {
+  const want = props_().getProperty('STAFF_PIN');
+  if (!want) throw new Error('NO_PIN: لسه الرقم السري ما اتضبطش. من الشيت: قايمة نملية ثم ضبط الأرقام السرية');
+  guardPin_('staff', pin, want);
+}
+
+function checkAdmin_(pin) {
+  const want = props_().getProperty('ADMIN_PIN');
+  if (!want) throw new Error('NO_PIN: لسه الرقم السري ما اتضبطش. من الشيت: قايمة نملية ثم ضبط الأرقام السرية');
+  guardPin_('admin', pin, want);
+}
+
+function guardPin_(kind, pin, want) {
+  const cache = CacheService.getScriptCache();
+  const key = 'fail_' + kind;
+  const fails = Number(cache.get(key)) || 0;
+  if (fails >= 5) throw new Error('LOCKED');
+  if (String(pin || '') !== String(want)) {
+    cache.put(key, String(fails + 1), 600);
+    throw new Error('BAD_PIN');
+  }
+}
+
+function readProducts_() {
+  const s = sh_(SH.PRODUCTS);
+  const n = s.getLastRow() - 1;
+  if (n < 1) return [];
+  return s.getRange(2, 1, n, HEADERS[SH.PRODUCTS].length).getValues().map((r, i) => ({
+    row: i + 2,
+    code: String(r[0]).trim(),
+    name: String(r[1]),
+    cat: String(r[2]),
+    unit: String(r[3]),
+    cost: Number(r[4]) || 0,
+    margin: Number(r[5]) || 0,
+    price: Number(r[6]) || 0,
+    qty: Number(r[7]) || 0,
+    min: Number(r[8]) || 0,
+    on: r[9] === true
+  })).filter(p => p.code);
+}
+
+function publicProducts_(all) {
+  return all.filter(p => p.on).map(p => ({ code: p.code, name: p.name, cat: p.cat, unit: p.unit, price: p.price, qty: p.qty }));
+}
+
+function findProduct_(code) {
+  const p = readProducts_().find(x => x.code === String(code));
+  if (!p) throw new Error('الصنف مش موجود');
+  return p;
+}
+
+function appendProduct_(row) {
+  const s = sh_(SH.PRODUCTS);
+  const r = s.getLastRow() + 1;
+  s.getRange(r, 1, 1, row.length).setValues([row]);
+  s.getRange(r, PC.ON).insertCheckboxes().setValue(row[PC.ON - 1] === true);
+}
+
+function setQty_(p, qty) {
+  qty = round2_(qty);
+  const s = sh_(SH.PRODUCTS);
+  s.getRange(p.row, PC.QTY).setValue(qty);
+  s.getRange(p.row, PC.UPDATED).setValue(new Date());
+  p.qty = qty;
+}
+
+function changePrice_(p, price, reason) {
+  const s = sh_(SH.PRODUCTS);
+  s.getRange(p.row, PC.PRICE).setValue(price);
+  s.getRange(p.row, PC.UPDATED).setValue(new Date());
+  logPrice_(p, p.price, price, reason, 'الأدمن');
+  p.price = price;
+}
+
+function addMove_(p, type, qty, unitPrice, ref, note, by, expiry) {
+  sh_(SH.MOVES).appendRow([new Date(), p.code, p.name, type, qty, unitPrice, p.qty,
+    safe_(ref || ''), safe_(note || ''), safe_(by || ''), expiry || '']);
+}
+
+function logPrice_(p, oldP, newP, reason, by) {
+  sh_(SH.PRICES).appendRow([new Date(), p.code, p.name, oldP, newP, reason, by || '']);
+}
+
+// عمود "سبب الإلغاء" (رقم 22) بيتعمل أول مرة يتلغى فيها أوردر
+function ensureCancelCol_(s) {
+  if (s.getMaxColumns() < OC.CANCEL_REASON) s.insertColumnsAfter(s.getMaxColumns(), OC.CANCEL_REASON - s.getMaxColumns());
+  const h = s.getRange(1, OC.CANCEL_REASON);
+  if (!String(h.getValue()).trim()) h.setValue('سبب الإلغاء').setFontWeight('bold').setBackground('#F7E1DE').setFontColor('#4A2335');
+}
+
+// الفلوس اللي اترجعت في يوم معين (من عمود 23). المبلغ من عمود المدفوع، والطريقة والتاريخ من نص العمود
+function refundsOn_(day) {
+  const s = sh_(SH.ORDERS), n = s.getLastRow() - 1;
+  if (n < 1 || s.getMaxColumns() < OC.REFUNDED) return [];
+  const out = [];
+  s.getRange(2, 1, n, OC.REFUNDED).getValues().forEach(r => {
+    const v = String(r[OC.REFUNDED - 1] || ''), d = v.match(/(\d{4}-\d{2}-\d{2})/);
+    if (!d || d[1] !== day) return;
+    out.push({ no: Number(r[OC.NO - 1]), amount: Number(r[OC.PAID - 1]) || 0, method: (v.split(' · ')[1] || '').trim() });
+  });
+  return out;
+}
+
+// عمود "الفلوس اترجعت" (رقم 23) بيتعمل أول مرة تتسجل فيها فلوس راجعة
+function ensureRefundCol_(s) {
+  ensureCancelCol_(s);
+  if (s.getMaxColumns() < OC.REFUNDED) s.insertColumnsAfter(s.getMaxColumns(), OC.REFUNDED - s.getMaxColumns());
+  const h = s.getRange(1, OC.REFUNDED);
+  if (!String(h.getValue()).trim()) h.setValue('الفلوس اترجعت').setFontWeight('bold').setBackground('#F7E1DE').setFontColor('#4A2335');
+}
+
+// لو الأوردر اتلغى من الشيت: ياخد السبب لو مكتوب في العمود، ولو مش مكتوب يسجل إنه من غير سبب
+function cancelReasonFromSheet_(s, row) {
+  ensureCancelCol_(s);
+  const c = s.getRange(row, OC.CANCEL_REASON);
+  let v = String(c.getValue() || '').trim();
+  if (!v) { v = 'اتلغى من الشيت من غير سبب'; c.setValue(v + ' · ' + fmtDue_(new Date())); }
+  return v;
+}
+
+function cancelOrderStock_(no, by) {
+  const s = sh_(SH.ITEMS);
+  const n = s.getLastRow() - 1;
+  if (n < 1) return;
+  const rows = s.getRange(2, 1, n, 7).getValues().filter(r => Number(r[0]) === Number(no));
+  const all = readProducts_();
+  rows.forEach(r => {
+    const p = all.find(x => x.code === String(r[2]));
+    if (!p) return;
+    const q = Number(r[4]) || 0;
+    setQty_(p, p.qty + q);
+    addMove_(p, 'إلغاء أوردر', q, Number(r[5]) || 0, 'أوردر #' + no, '', by, '');
+  });
+}
+
+function getMargins_() {
+  const s = sh_(SH.SETTINGS);
+  const n = s.getLastRow() - 1;
+  const out = {};
+  if (n > 0) s.getRange(2, 1, n, 2).getValues().forEach(r => {
+    if (String(r[0]).trim()) out[String(r[0]).trim()] = Number(r[1]) || 0;
+  });
+  if (!Object.keys(out).length) DEFAULT_MARGINS.forEach(m => { out[m[0]] = m[1]; });
+  return out;
+}
+
+function readAreas_() {
+  const s = sh_(SH.AREAS);
+  const n = s.getLastRow() - 1;
+  if (n < 1) return [];
+  return s.getRange(2, 1, n, 3).getValues()
+    .filter(r => String(r[0]).trim() && r[2] !== false)
+    .map(r => ({ name: String(r[0]).trim(), fee: Number(r[1]) || 0 }));
+}
+
+// ملخص الأوردرات والفلوس لكل فترة، حسب يوم تسجيل الأوردر. الملغي مش داخل في الإجمالي ولا المحصّل
+function summary_(all, range) {
+  const t = today_();
+  const ago = k => Utilities.formatDate(new Date(Date.now() - k * 86400000), TZ, 'yyyy-MM-dd');
+  const y = ago(1), w = ago(6), m = t.slice(0, 7);
+  const periods = range ? { range: k => !!k && k >= range[0] && k <= range[1] } : { today: k => k === t, yesterday: k => k === y, week: k => k >= w && k <= t, month: k => k.slice(0, 7) === m, all: () => true };
+  const byOrder = {};
+  const pay = sh_(SH.PAYMENTS), pn = pay.getLastRow() - 1;
+  if (pn > 0) pay.getRange(2, 1, pn, 4).getValues().forEach(r => {
+    const no = Number(r[1]), a = Number(r[2]) || 0, mt = String(r[3] || '').trim() || 'مش محدد';
+    if (!no || !a) return;
+    const o = byOrder[no] = byOrder[no] || {};
+    o[mt] = (o[mt] || 0) + a;
+  });
+  const out = {};
+  Object.keys(periods).forEach(p => {
+    const s = { count: 0, value: 0, open: 0, openValue: 0, done: 0, doneValue: 0, cancelled: 0, cancelledValue: 0, collected: 0, due: 0, dueOpen: 0, dueDone: 0, refund: 0, refunded: 0, methods: {} };
+    all.forEach(o => {
+      if (!periods[p](dayKey_(o.date))) return;
+      if (o.status === STATUS.CANCEL) { s.cancelled++; s.cancelledValue += o.total; if (o.refunded) s.refunded += o.paid; else s.refund += o.paid; return; }
+      const bal = Math.max(0, o.balance);
+      s.count++; s.value += o.total; s.collected += o.paid; s.due += bal;
+      if (o.status === STATUS.DONE) { s.done++; s.doneValue += o.total; s.dueDone += bal; }
+      else { s.open++; s.openValue += o.total; s.dueOpen += bal; }
+      const pm = byOrder[o.no] || {};
+      let known = 0;
+      Object.keys(pm).forEach(k => { s.methods[k] = (s.methods[k] || 0) + pm[k]; known += pm[k]; });
+      if (o.paid - known > 0.009) s.methods['مش محدد'] = (s.methods['مش محدد'] || 0) + (o.paid - known);
+    });
+    Object.keys(s).forEach(k => { if (typeof s[k] === 'number') s[k] = round2_(s[k]); });
+    Object.keys(s.methods).forEach(k => { s.methods[k] = round2_(s.methods[k]); });
+    out[p] = s;
+  });
+  return out;
+}
+
+function adminData_() {
+  const products = readProducts_();
+  const t = today_();
+  let todayCount = 0, todaySales = 0;
+  const orders = [], cancelled = [];
+  const all = readOrders_();
+  all.forEach(o => {
+    const isToday = dayKey_(o.date) === t;
+    if (o.status === STATUS.CANCEL) { cancelled.push(orderView_(o)); return; }
+    if (isToday && o.status !== STATUS.CANCEL) { todayCount++; todaySales += o.total; }
+    if (isToday || (o.status !== STATUS.DONE && o.status !== STATUS.CANCEL) || (o.due && dayKey_(o.due) === t) || (o.status === STATUS.DONE && o.balance > 0)) orders.push(orderView_(o));
+  });
+  orders.reverse(); cancelled.reverse();
+  return {
+    products: products.map(p => ({ code: p.code, name: p.name, cat: p.cat, unit: p.unit, cost: p.cost, margin: p.margin, price: p.price, qty: p.qty, min: p.min, on: p.on })),
+    margins: getMargins_(),
+    statuses: Object.values(STATUS),
+    stats: { todayCount, todaySales, low: products.filter(p => p.on && p.qty <= p.min).length },
+    orders: orders.slice(0, 60),
+    cancelled: cancelled.slice(0, 60),
+    cancelReasons: CANCEL_REASONS,
+    summary: summary_(all)
+  };
+}
+
+function lowText_(list) {
+  return '⚠️ تنبيه مخزون\n' + list.map(p =>
+    '• ' + p.name + ': ' + (p.qty <= 0 ? 'خلص خالص' : 'فاضل ' + p.qty + ' ' + p.unit) + ' (الحد ' + p.min + ')').join('\n');
+}
+
+function sendTelegram_(text, retried) {
+  const token = props_().getProperty('TG_TOKEN');
+  const chat = props_().getProperty('TG_CHAT');
+  if (!token || !chat || !text) return false;
+  try {
+    const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ chat_id: chat, text: text, disable_web_page_preview: true }),
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() === 400 && !retried) {
+      let j = {};
+      try { j = JSON.parse(res.getContentText()); } catch (e) {}
+      const to = j.parameters && j.parameters.migrate_to_chat_id;
+      if (to) {
+        props_().setProperty('TG_CHAT', String(to));
+        return sendTelegram_(text, true);
+      }
+    }
+    return res.getResponseCode() === 200;
+  } catch (e) {
+    console.error('Telegram: ' + e);
+    return false;
+  }
+}
+

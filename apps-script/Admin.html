@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--rose:#C96F7E;--blush:#F7E1DE;--sage:#7FA58A;--mul:#4A2335;--cream:#FFFAF8;--line:#EBD5D2;--red:#B3261E;--muted:#8A6F76;--okbg:#EAF3EC;--okfg:#2F6B3E;--warnbg:#FFF4DC;--warnfg:#7A5300}
+*{box-sizing:border-box}
+body{margin:0;font-family:Cairo,Tahoma,sans-serif;background:var(--cream);color:var(--mul);padding-bottom:40px}
+header{position:sticky;top:0;z-index:5;background:var(--mul);color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center}
+header h1{font-size:18px;margin:0}
+.hbtn{background:none;border:1px solid rgba(255,255,255,.4);color:#fff;border-radius:10px;padding:6px 10px;font:inherit;font-size:13px;cursor:pointer}
+.wrap{max-width:620px;margin:0 auto;padding:12px}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:12px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.stat{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center;cursor:default}
+.stat b{display:block;font-size:22px}
+.stat span{font-size:12px;color:var(--muted)}
+.stat.alert{cursor:pointer}
+.stat.alert b{color:var(--red)}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.grid button{background:#fff;border:1px solid var(--line);border-radius:12px;height:68px;font:inherit;font-size:13px;color:var(--mul);cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.grid button .i{font-size:20px}
+.grid button.on{border:2px solid var(--rose);color:var(--rose)}
+input,select,textarea{width:100%;font:inherit;font-size:16px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--mul)}
+label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
+.two{display:flex;gap:8px}.two>div{flex:1;min-width:0}
+.btn{border:none;border-radius:12px;padding:12px 16px;font:inherit;font-weight:700;font-size:15px;cursor:pointer}
+.btn:disabled{opacity:.6}
+.pri{background:var(--mul);color:#fff}
+.sec{background:var(--blush);color:var(--mul)}
+.full{width:100%;margin-top:14px}
+.sm{padding:6px 10px;font-size:13px;border-radius:9px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
+.row:last-child{border-bottom:none}
+.sub{font-size:12px;color:var(--muted)}
+.hint{font-size:13px;border-radius:10px;padding:9px 11px;margin-top:10px}
+.h-info{background:var(--blush)}
+.h-warn{background:var(--warnbg);color:var(--warnfg)}
+.h-ok{background:var(--okbg);color:var(--okfg)}
+.h-bad{background:#FCEBEB;color:var(--red)}
+.pill{display:inline-block;font-size:11px;border-radius:20px;padding:2px 8px;background:var(--blush)}
+.pill.off{background:#eee;color:#777}
+.pill.low{background:#FCEBEB;color:var(--red)}
+.ord{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px}
+.ord.c{opacity:.75;background:#FFF8F8}
+.chips{display:flex;gap:8px;margin-bottom:12px}
+.chip{flex:1;border:1px solid var(--line);background:#fff;border-radius:20px;padding:8px 4px;font:inherit;font-size:12px;color:var(--mul);cursor:pointer}
+.chip.on{border:2px solid var(--rose);color:var(--rose);font-weight:700}
+.cx{margin-top:10px;padding:10px;border-radius:10px;background:#FCEBEB}
+.ord a{color:var(--rose);font-weight:600;text-decoration:none;margin-left:10px}
+.toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);max-width:92%;border-radius:12px;padding:12px 16px;font-size:14px;z-index:20;display:none}
+.toast.show{display:block}
+.hide{display:none!important}
+.loading{text-align:center;color:var(--muted);padding:40px 0}
+.title{font-weight:700;margin:0 0 4px}
+</style>
+</head>
+<body>
+<header>
+  <h1>نملية · الأدمن</h1>
+  <div>
+    <button class="hbtn" id="refresh">تحديث</button>
+    <button class="hbtn hide" id="logout">خروج</button>
+  </div>
+</header>
+
+<div class="wrap">
+  <div id="loading" class="loading">بيحمّل…</div>
+
+  <div id="login" class="card hide">
+    <p class="title">دخول الأدمن</p>
+    <label for="lpin">الرقم السري</label>
+    <input id="lpin" type="password" inputmode="numeric" autocomplete="off">
+    <div class="hint h-bad hide" id="lerr"></div>
+    <button class="btn pri full" id="lgo">دخول</button>
+  </div>
+
+  <div id="main" class="hide">
+    <div class="stats">
+      <div class="stat"><b id="s1">0</b><span>أوردر النهارده</span></div>
+      <div class="stat"><b id="s2">0</b><span>مبيعات النهارده (ج)</span></div>
+      <div class="stat alert" id="s3box"><b id="s3">0</b><span>قربت تخلص</span></div>
+    </div>
+    <div class="grid" id="grid">
+      <button data-k="ord"><span class="i">🧾</span>الأوردرات</button>
+      <button data-k="rec"><span class="i">📦</span>استلام</button>
+      <button data-k="pr"><span class="i">🏷️</span>الأسعار</button>
+      <button data-k="add"><span class="i">➕</span>صنف جديد</button>
+      <button data-k="items"><span class="i">📋</span>الأصناف</button>
+      <button data-k="was"><span class="i">🗑️</span>هالك</button>
+      <button data-k="cnt"><span class="i">⚖️</span>جرد</button>
+      <button data-k="low"><span class="i">⚠️</span>النواقص</button>
+    </div>
+    <div class="card" id="panel"><p class="sub" style="text-align:center;margin:12px 0">اختار عملية من فوق</p></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = {
+  get(k){ try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+  set(k, v){ try { localStorage.setItem(k, v); } catch (e) {} },
+  del(k){ try { localStorage.removeItem(k); } catch (e) {} }
+};
+const K_PIN = 'namlia_admin_pin';
+const UNITS = ['كيلو', 'نص كيلو', 'كيس', 'علبة', 'طبق', 'فطيرة', 'حلة', 'قطعة'];
+let D = null, current = '', busy = false, otab = 'o', sumP = 'today', RG = null, R = null, OST = '';
+const pin = () => store.get(K_PIN);
+const sug = (cost, m) => Math.ceil(cost * (1 + m / 100) / 5) * 5;
+
+function call(fn, ...args) {
+  return new Promise((res, rej) => google.script.run.withSuccessHandler(res).withFailureHandler(rej)[fn](...args));
+}
+function rawErr(e) { return String((e && e.message) || e || ''); }
+function errText(e) {
+  const m = rawErr(e);
+  if (m.includes('BAD_PIN')) return 'الرقم السري غلط';
+  if (m.includes('LOCKED')) return 'محاولات غلط كتير. استنى 10 دقايق وجرب تاني';
+  if (m.includes('NO_PIN')) return 'لسه الرقم السري ما اتضبطش. من الشيت: قايمة نملية ثم ضبط الأرقام السرية';
+  return m.replace(/^(Error|Exception):\s*/, '') || 'حصلت مشكلة في الاتصال. جرب تاني';
+}
+function show(id) {
+  ['loading', 'login', 'main'].forEach(x => $(x).classList.toggle('hide', x !== id));
+  $('logout').classList.toggle('hide', id !== 'main');
+}
+let tt;
+function toast(msg, ok) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.style.background = ok ? 'var(--okbg)' : '#FCEBEB';
+  t.style.color = ok ? 'var(--okfg)' : 'var(--red)';
+  t.classList.add('show');
+  clearTimeout(tt); tt = setTimeout(() => t.classList.remove('show'), 3500);
+}
+
+async function run(fn, args, okMsg) {
+  if (busy) return false;
+  busy = true;
+  const btn = $('panel').querySelector('.full');
+  if (btn) btn.disabled = true;
+  try {
+    D = await call(fn, pin(), ...args);
+    await refreshRange();
+    paintStats();
+    if (okMsg) toast(okMsg, true);
+    return true;
+  } catch (e) {
+    if (/BAD_PIN|LOCKED|NO_PIN/.test(rawErr(e))) { store.del(K_PIN); showLogin(errText(e)); }
+    else toast(errText(e), false);
+    return false;
+  } finally {
+    busy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function load() {
+  if (!pin()) return showLogin();
+  show('loading');
+  try {
+    D = await call('adminData', pin());
+    await refreshRange();
+    paintStats(); show('main');
+    if (current) open(current);
+  } catch (e) {
+    if (/BAD_PIN|LOCKED|NO_PIN/.test(rawErr(e))) { store.del(K_PIN); return showLogin(errText(e)); }
+    show('main'); toast(errText(e), false);
+  }
+}
+// الفترة اللي الأدمن اختارها (من / لحد)
+async function refreshRange() {
+  if (!RG) return;
+  try { R = await call('adminRange', pin(), RG.from, RG.to); } catch (e) { RG = R = null; }
+}
+async function setRange(from, to) {
+  if (!from && !to) return toast('اختار التاريخ', false);
+  if (busy) return;
+  busy = true;
+  try { R = await call('adminRange', pin(), from || to, to || from); RG = { from: R.from, to: R.to }; }
+  catch (e) { toast(errText(e), false); }
+  finally { busy = false; }
+  V.ord();
+}
+const dmy = k => String(k).split('-').reverse().join('/');
+function showLogin(msg) {
+  $('lpin').value = '';
+  $('lerr').textContent = msg || '';
+  $('lerr').classList.toggle('hide', !msg);
+  show('login');
+}
+$('lgo').onclick = () => {
+  const p = $('lpin').value.trim();
+  if (!p) { $('lerr').textContent = 'اكتب الرقم السري'; $('lerr').classList.remove('hide'); return; }
+  store.set(K_PIN, p); load();
+};
+$('lpin').addEventListener('keydown', e => { if (e.key === 'Enter') $('lgo').click(); });
+$('logout').onclick = () => { store.del(K_PIN); D = null; showLogin(); };
+$('refresh').onclick = () => { if (!busy) load(); };
+
+function paintStats() {
+  $('s1').textContent = D.stats.todayCount;
+  $('s2').textContent = D.stats.todaySales.toLocaleString('en');
+  $('s3').textContent = D.stats.low;
+}
+$('s3box').onclick = () => open('low');
+
+const P = () => $('panel');
+const byCode = c => D.products.find(p => p.code === c);
+const cats = () => Object.keys(D.margins);
+function prodOptions(onlyOn) {
+  return D.products.filter(p => !onlyOn || p.on).map(p =>
+    '<option value="' + esc(p.code) + '">' + esc(p.name) + ' (' + p.qty + ' ' + esc(p.unit) + ')' + (p.on ? '' : ' متوقف') + '</option>').join('');
+}
+function unitOptions(sel) {
+  const list = UNITS.indexOf(sel) < 0 && sel ? UNITS.concat([sel]) : UNITS;
+  return list.map(u => '<option' + (u === sel ? ' selected' : '') + '>' + esc(u) + '</option>').join('');
+}
+function catOptions(sel) { return cats().map(c => '<option' + (c === sel ? ' selected' : '') + '>' + esc(c) + '</option>').join(''); }
+function sumHtml(rs) {
+  const S = D.summary || {}, s = rs || S[sumP] || S.today;
+  if (!s) return '<p class="sub" style="text-align:center">مفيش بيانات. دوس تحديث</p>';
+  const per = [['today', 'النهارده'], ['yesterday', 'امبارح'], ['week', 'آخر 7 أيام'], ['month', 'الشهر ده'], ['all', 'من الأول']];
+  const f = n => Number(n || 0).toLocaleString('en');
+  const box = (n, label, sub) => '<div class="stat"><b>' + n + '</b><span>' + label + '</span><div class="sub">' + sub + '</div></div>';
+  const row = (k, v, st) => '<div class="row"><span>' + k + '</span><b' + (st ? ' style="' + st + '"' : '') + '>' + v + '</b></div>';
+  const ms = Object.keys(s.methods || {});
+  return (rs ? '' : '<select id="sump" style="margin-bottom:10px">' + per.map(p => '<option value="' + p[0] + '"' + (p[0] === sumP ? ' selected' : '') + '>' + p[1] + '</option>').join('') + '</select>') +
+    '<div class="stats">' + box(s.count, 'إجمالي الطلبات', f(s.value) + ' ج') + box(s.open, 'سارية', f(s.openValue) + ' ج') + box(s.done, 'اتسلمت', f(s.doneValue) + ' ج') + '</div>' +
+    '<p class="title">💰 الفلوس</p>' +
+    row('قيمة الطلبات', f(s.value) + ' ج') +
+    row('✅ اتحصّل', f(s.collected) + ' ج', 'color:var(--okfg)') +
+    (ms.length ? '<div class="sub" style="padding:0 0 6px">' + ms.map(k => '<bdi>' + esc(k) + '</bdi>: ' + f(s.methods[k]) + ' ج').join(' · ') + '</div>' : '') +
+    row('⏳ لسه ما اتحصّلش', f(s.due) + ' ج', s.due > 0 ? 'color:var(--red)' : '') +
+    '<div class="sub" style="padding:0 0 6px">على أوردرات سارية (بيتحصّل عند التسليم): ' + f(s.dueOpen) + ' ج · على أوردرات اتسلمت: ' + f(s.dueDone) + ' ج</div>' +
+    row('❌ ملغية', s.cancelled + ' أوردر (' + f(s.cancelledValue) + ' ج)') +
+    (s.refund > 0 ? row('💸 لازم ترجع من الملغي', f(s.refund) + ' ج', 'color:var(--red)') : '') +
+    (s.refunded > 0 ? row('↩️ اترجع من الملغي', f(s.refunded) + ' ج') : '') +
+    '<div class="sub" style="margin-top:8px">الحساب حسب يوم تسجيل الأوردر. الملغي مش داخل في الإجمالي ولا في اللي اتحصّل.</div>';
+}
+function refundBox(b) {
+  const card = b.closest('.ord'), no = b.dataset.rf;
+  const prev = card.querySelector('.cx'); if (prev) { prev.remove(); return; }
+  const ms = ['كاش', 'InstaPay', 'فودافون كاش'];
+  const box = document.createElement('div');
+  box.className = 'cx';
+  box.innerHTML = '<label style="margin-top:0">رجّعت ' + esc(b.dataset.amt) + ' ج لأوردر #' + esc(no) + ' إزاي؟</label>' +
+    '<select class="rfm">' + ms.map(m => '<option' + (m === b.dataset.rm ? ' selected' : '') + '>' + esc(m) + '</option>').join('') + '</select>' +
+    '<div class="sub" style="margin-top:6px">هيتسجل في الشيت إن الفلوس اترجعت، ويتبعت تنبيه في جروب التليجرام.</div>' +
+    '<div class="two" style="margin-top:8px"><div><button class="btn pri sm rfok" style="width:100%">تأكيد</button></div><div><button class="btn sec sm rfno" style="width:100%">رجوع</button></div></div>';
+  card.appendChild(box);
+  box.querySelector('.rfno').onclick = () => box.remove();
+  box.querySelector('.rfok').onclick = async () => {
+    const ok = await run('markRefunded', [Number(no), box.querySelector('.rfm').value], 'أوردر #' + no + ': الفلوس اترجعت');
+    if (ok) V.ord();
+  };
+}
+function cancelBox(sel, old) {
+  const card = sel.closest('.ord'), no = sel.dataset.no;
+  const prev = card.querySelector('.cx'); if (prev) prev.remove();
+  const box = document.createElement('div');
+  box.className = 'cx';
+  box.innerHTML = '<label style="margin-top:0">سبب إلغاء أوردر #' + esc(no) + '</label>' +
+    '<select class="cxr"><option value="">اختار السبب</option>' + (D.cancelReasons || []).map(r => '<option>' + esc(r) + '</option>').join('') + '</select>' +
+    '<input class="cxn hide" maxlength="150" placeholder="اكتب السبب" style="margin-top:8px">' +
+    '<div class="sub" style="margin-top:6px">الكميات هترجع المخزون، والأوردر الملغي ما ينفعش يرجع تاني.</div>' +
+    '<div class="two" style="margin-top:8px"><div><button class="btn pri sm cxok" style="width:100%">تأكيد الإلغاء</button></div><div><button class="btn sec sm cxno" style="width:100%">رجوع</button></div></div>';
+  card.appendChild(box);
+  const r = box.querySelector('.cxr'), n = box.querySelector('.cxn');
+  r.onchange = () => { n.classList.toggle('hide', r.value !== 'أخرى'); if (r.value === 'أخرى') n.focus(); };
+  box.querySelector('.cxno').onclick = () => { sel.value = old; box.remove(); };
+  box.querySelector('.cxok').onclick = async () => {
+    if (!r.value) return toast('اختار سبب الإلغاء', false);
+    if (r.value === 'أخرى' && !n.value.trim()) { n.focus(); return toast('اكتب سبب الإلغاء', false); }
+    const ok = await run('setOrderStatus', [Number(no), 'اتلغى', r.value, n.value.trim()], 'أوردر #' + no + ': اتلغى');
+    if (ok) V.ord();
+  };
+}
+function hint(el, cls, html) { el.className = 'hint ' + cls; el.innerHTML = html; el.classList.remove('hide'); }
+
+function open(k) {
+  current = k;
+  document.querySelectorAll('#grid button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
+  V[k]();
+}
+document.querySelectorAll('#grid button').forEach(b => b.onclick = () => open(b.dataset.k));
+
+const V = {
+  /* ---------------- الأوردرات ---------------- */
+  ord() {
+    const cx = otab === 'c', src = RG && R ? R : D;
+    let list = cx ? (src.cancelled || []) : src.orders;
+    if (otab === 'o' && OST) list = list.filter(o => o.status === OST);
+    const bar = '<div class="two" style="align-items:flex-end;margin-bottom:8px"><div><label style="margin-top:0">من</label><input type="date" id="rf" value="' + (RG ? RG.from : '') + '"></div><div><label style="margin-top:0">لحد</label><input type="date" id="rt" value="' + (RG ? RG.to : '') + '"></div><div style="flex:0 0 auto"><button class="btn sec sm" id="rgo">📅 اعرض</button></div></div>' +
+      (RG ? '<div class="sub" style="margin-bottom:10px">📅 معروض من ' + dmy(RG.from) + ' لحد ' + dmy(RG.to) + ' · <a href="#" id="rclr">رجوع للعادي</a></div>' : '') +
+      (otab === 'o' ? '<select id="ost" style="margin-bottom:10px"><option value="">كل الحالات</option>' + D.statuses.filter(s => s !== 'اتلغى').map(s => '<option' + (s === OST ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select>' : '');
+    const chip = (k, txt) => '<button class="chip' + (otab === k ? ' on' : '') + '" data-tab="' + k + '">' + txt + '</button>';
+    const tabs = '<div class="chips">' + chip('o', '📋 الأوردرات (' + src.orders.length + ')') + chip('s', '📊 الحسابات') + chip('c', '❌ الملغية (' + (src.cancelled || []).length + ')') + '</div>';
+    const bindTabs = () => {
+      P().querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { otab = b.dataset.tab; V.ord(); });
+      $('rgo').onclick = () => setRange($('rf').value, $('rt').value);
+      const rc = $('rclr'); if (rc) rc.onclick = e => { e.preventDefault(); RG = R = null; V.ord(); };
+      const os = $('ost'); if (os) os.onchange = () => { OST = os.value; V.ord(); };
+    };
+    if (otab === 's') { P().innerHTML = tabs + bar + sumHtml(RG && R ? R.summary : null); bindTabs(); const sp = $('sump'); if (sp) sp.onchange = () => { sumP = sp.value; V.ord(); }; return; }
+    if (!list.length) { P().innerHTML = tabs + bar + '<p class="sub" style="text-align:center">' + (otab === 'o' && OST ? 'مفيش أوردرات حالتها "' + esc(OST) + '"' + (RG ? ' في الفترة دي' : '') : cx ? 'مفيش أوردرات ملغية' + (RG ? ' في الفترة دي' : '') : RG ? 'مفيش أوردرات في الفترة دي' : 'مفيش أوردرات النهارده ولا أوردرات مفتوحة') + '</p>'; bindTabs(); return; }
+    const more = RG && R && (cx ? R.totalCancelled : R.totalOrders) > (cx ? R.cancelled : R.orders).length ? ' (أحدث 300)' : '';
+    P().innerHTML = tabs + bar + '<p class="title">' + (cx ? 'الأوردرات الملغية وسبب كل واحد' : RG ? 'الأوردرات من ' + dmy(RG.from) + ' لحد ' + dmy(RG.to) : 'أوردرات النهارده والمفتوحة واللي عليها فلوس') + (otab === 'o' && OST ? ' · ' + esc(OST) + ' (' + list.length + ')' : '') + more + '</p>' + list.map(o => {
+      const tel = o.phone.replace(/\D/g, '');
+      const c = o.status === 'اتلغى';
+      return '<div class="ord' + (c ? ' c' : '') + '">' +
+        '<div class="row" style="border:none;padding:0"><b>#' + o.no + ' · ' + esc(o.area) + '</b><span class="sub">' + esc(o.time) + '</span></div>' +
+        '<div class="sub">⏰ ' + esc(o.dueText) + (o.late ? ' <b style="color:var(--red)">متأخر</b>' : '') + (o.deliveredText ? ' · ✅ اتسلم ' + esc(o.deliveredText) : '') + '</div>' +
+        '<div style="font-size:14px;margin:4px 0">' + esc(o.items) + '</div>' +
+        (o.postpones ? '<div class="sub" style="white-space:pre-line">⏳ ' + esc(o.postpones) + '</div>' : '') +
+        (c ? '<div class="sub">' + (o.paid > 0 && o.refunded ? '<b style="color:var(--okfg)">✅ كانت دافعة ' + o.paid + ' ج، والفلوس اترجعت (' + esc(o.refunded) + ')</b>' : o.paid > 0 ? '<b style="color:var(--red)">💸 كانت دافعة ' + o.paid + ' ج' + (o.payMethod ? ' (' + esc(o.payMethod) + ')' : '') + '، لازم يترجعولها</b>' : 'مكانش مدفوع حاجة') + '</div>' : '<div class="sub">' + (o.balance > 0 ? '💵 باقي <b style="color:var(--red)">' + o.balance + ' ج</b>' + (o.paid > 0 ? ' · مدفوع ' + o.paid + ' (' + esc(o.payMethod) + ')' : ' · ' + esc(o.payMethod)) : '💳 مدفوع كامل (' + esc(o.payMethod) + ')') + '</div>') +
+        (o.balance > 0 && o.status !== 'اتلغى' ? '<div class="two" style="margin-top:6px;align-items:center"><div><input type="number" inputmode="decimal" placeholder="مبلغ" data-pa="' + o.no + '" style="padding:6px 8px;font-size:14px"></div><div><select data-pm="' + o.no + '" style="padding:6px 8px;font-size:14px"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select></div><div style="flex:0 0 auto"><button class="btn sec sm" data-pay="' + o.no + '">💰 سجّل دفعة</button></div></div>' : '') +
+        (o.name || o.address ? '<div class="sub">' + esc([o.name, o.address].filter(Boolean).join(' · ')) + '</div>' : '') +
+        (o.notes ? '<div class="sub">📝 ' + esc(o.notes) + '</div>' : '') +
+        (c ? '<div class="sub" style="color:var(--red)">📝 سبب الإلغاء: ' + esc(o.cancelReason || 'مش متسجل') + '</div>' : '') +
+        (c && o.paid > 0 && !o.refunded ? '<button class="btn pri sm" data-rf="' + o.no + '" data-amt="' + o.paid + '" data-rm="' + esc(o.payMethod || '') + '" style="margin-top:8px;width:100%">💸 رجّعت الفلوس</button>' : '') +
+        '<div class="row" style="border:none;padding:6px 0 0"><div><b>' + o.total + ' ج</b> <a href="tel:' + tel + '">اتصال</a>' +
+        '<a href="https://wa.me/2' + tel + '" target="_blank" rel="noopener">واتساب</a></div>' +
+        (c ? '<span class="pill off">اتلغى</span>' :
+          '<select data-no="' + o.no + '" style="width:auto;padding:6px 8px;font-size:14px">' +
+          D.statuses.map(s => '<option' + (s === o.status ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select>') +
+        '</div><div class="sub">سجله: ' + esc(o.by) + '</div></div>';
+    }).join('');
+    bindTabs();
+    P().querySelectorAll('[data-rf]').forEach(b => b.onclick = () => refundBox(b));
+    P().querySelectorAll('select[data-no]').forEach(sel => {
+      const old = sel.value;
+      sel.onchange = async () => {
+        const st = sel.value;
+        if (st === 'اتلغى') { cancelBox(sel, old); return; }
+        const ok = await run('setOrderStatus', [Number(sel.dataset.no), st], 'أوردر #' + sel.dataset.no + ': ' + st);
+        if (ok) V.ord(); else sel.value = old;
+      };
+    });
+    P().querySelectorAll('[data-pay]').forEach(b => b.onclick = async () => {
+      const no = Number(b.dataset.pay);
+      const amt = Number(P().querySelector('[data-pa="' + no + '"]').value);
+      const m = P().querySelector('[data-pm="' + no + '"]').value;
+      if (!(amt > 0)) return toast('اكتب المبلغ', false);
+      if (await run('addPayment', [no, amt, m], 'اتسجل ' + amt + ' ج على أوردر #' + no)) V.ord();
+    });
+  },
+
+  /* ---------------- استلام ---------------- */
+  rec() {
+    if (!D.products.length) { P().innerHTML = '<p class="sub">مفيش أصناف. ضيف صنف الأول.</p>'; return; }
+    P().innerHTML = '<p class="title">استلام بضاعة</p>' +
+      '<label>الصنف</label><select id="rs">' + prodOptions(false) + '</select>' +
+      '<div class="two"><div><label>الكمية</label><input id="rq" type="number" inputmode="decimal" min="0" step="any"></div>' +
+      '<div><label>سعر الشرا للوحدة</label><input id="rk" type="number" inputmode="decimal" min="0" step="any"></div></div>' +
+      '<label>تاريخ الصلاحية (اختياري)</label><input id="rd" type="date">' +
+      '<div id="rh" class="hide"></div>' +
+      '<button class="btn pri full" id="sv">حفظ الاستلام</button>';
+    const fill = () => { $('rk').value = byCode($('rs').value).cost; chk(); };
+    const chk = () => {
+      const p = byCode($('rs').value), k = Number($('rk').value);
+      $('rh').classList.add('hide');
+      if (!(k > 0) || k === p.cost) return;
+      const s = sug(k, p.margin);
+      if (s === p.price) return;
+      hint($('rh'), 'h-warn', 'سعر الشرا اتغير من ' + p.cost + ' لـ ' + k + '.<br>السعر المقترح للبيع <b>' + s + ' ج</b> بدل ' + p.price + ' ج (ربح ' + p.margin + '%).' +
+        '<label style="display:flex;gap:8px;align-items:center;margin:8px 0 0;color:inherit"><input type="checkbox" id="rc" checked style="width:auto">عدّل سعر البيع إلى</label>' +
+        '<input id="rnp" type="number" value="' + s + '" style="margin-top:6px">');
+    };
+    $('rs').onchange = fill; $('rk').oninput = chk; fill();
+    $('sv').onclick = async () => {
+      const p = byCode($('rs').value), qty = Number($('rq').value), cost = Number($('rk').value);
+      if (!(qty > 0)) return toast('اكتب الكمية', false);
+      if (!(cost > 0)) return toast('اكتب سعر الشرا', false);
+      const np = $('rc') && $('rc').checked ? Number($('rnp').value) : 0;
+      if (await run('receiveStock', [{ code: p.code, qty, cost, expiry: $('rd').value, newPrice: np }],
+        'اتسجل استلام ' + qty + ' ' + p.unit + ' ' + p.name)) V.rec();
+    };
+  },
+
+  /* ---------------- الأسعار ---------------- */
+  pr() {
+    const list = D.products.filter(p => p.on);
+    if (!list.length) { P().innerHTML = '<p class="sub">مفيش أصناف شغالة.</p>'; return; }
+    P().innerHTML = '<p class="title">الأسعار</p><p class="sub" style="margin:0 0 6px">عدّل اللي عايزه ودوس حفظ مرة واحدة.</p>' +
+      list.map(p => '<div class="row"><div>' + esc(p.name) + '<div class="sub">' + (p.cost > 0 ? 'شرا ' + p.cost + ' · المقترح ' + sug(p.cost, p.margin) : 'سعر الشرا مش متسجل') + '</div></div>' +
+        '<input type="number" inputmode="decimal" data-c="' + esc(p.code) + '" value="' + p.price + '" style="width:90px"></div>').join('') +
+      '<button class="btn pri full" id="sv">حفظ الأسعار</button>';
+    $('sv').onclick = async () => {
+      const ch = [];
+      P().querySelectorAll('input[data-c]').forEach(i => {
+        const p = byCode(i.dataset.c), v = Number(i.value);
+        if (v > 0 && v !== p.price) ch.push({ code: p.code, price: v });
+      });
+      if (!ch.length) return toast('مفيش أسعار اتغيرت', false);
+      if (await run('updatePrices', [ch], 'اتعدل ' + ch.length + ' سعر')) V.pr();
+    };
+  },
+
+  /* ---------------- صنف جديد ---------------- */
+  add() {
+    const c0 = cats()[0];
+    P().innerHTML = '<p class="title">صنف جديد</p>' +
+      '<label>اسم الصنف</label><input id="an" placeholder="بامية مقمعة">' +
+      '<div class="two"><div><label>الفئة</label><select id="ac">' + catOptions(c0) + '</select></div>' +
+      '<div><label>الوحدة</label><select id="au">' + unitOptions('كيلو') + '</select></div></div>' +
+      '<div class="two"><div><label>سعر الشرا</label><input id="ak" type="number" inputmode="decimal"></div>' +
+      '<div><label>نسبة الربح %</label><input id="am" type="number" inputmode="decimal" value="' + D.margins[c0] + '"></div></div>' +
+      '<div class="hint h-info">السعر المقترح: <b id="as">0</b> ج</div>' +
+      '<div class="two"><div><label>سعر البيع</label><input id="ap" type="number" inputmode="decimal"></div>' +
+      '<div><label>حد التنبيه</label><input id="ami" type="number" inputmode="decimal" value="5"></div></div>' +
+      '<p class="sub">الصنف هيبدأ بكمية 0. بعد الحفظ سجّل استلام عشان تزوّد الكمية.</p>' +
+      '<button class="btn pri full" id="sv">حفظ الصنف</button>';
+    let touched = false;
+    const up = () => { const s = sug(Number($('ak').value) || 0, Number($('am').value) || 0); $('as').textContent = s; if (!touched) $('ap').value = s || ''; };
+    $('ac').onchange = () => { $('am').value = D.margins[$('ac').value]; up(); };
+    $('ak').oninput = up; $('am').oninput = up;
+    $('ap').oninput = () => { touched = true; };
+    $('sv').onclick = async () => {
+      const d = { name: $('an').value.trim(), cat: $('ac').value, unit: $('au').value, cost: Number($('ak').value),
+        margin: Number($('am').value), price: Number($('ap').value), min: Number($('ami').value) };
+      if (!d.name) return toast('اكتب اسم الصنف', false);
+      if (!(d.cost > 0)) return toast('اكتب سعر الشرا', false);
+      if (!(d.price > 0)) return toast('اكتب سعر البيع', false);
+      if (await run('addProduct', [d], 'اتضاف ' + d.name + '. سجّل استلام عشان تزود الكمية')) V.add();
+    };
+  },
+
+  /* ---------------- الأصناف: إيقاف وتعديل ---------------- */
+  items() {
+    if (!D.products.length) { P().innerHTML = '<p class="sub">مفيش أصناف.</p>'; return; }
+    P().innerHTML = '<p class="title">الأصناف</p>' + D.products.map(p =>
+      '<div class="row"><div>' + esc(p.name) + ' <span class="pill' + (p.on ? '' : ' off') + '">' + (p.on ? 'ظاهر' : 'متوقف') + '</span>' +
+      '<div class="sub">' + esc(p.cat) + ' · ' + p.qty + ' ' + esc(p.unit) + ' · الحد ' + p.min + ' · ربح ' + p.margin + '%</div></div>' +
+      '<div style="display:flex;gap:6px"><button class="btn sec sm" data-e="' + esc(p.code) + '">تعديل</button>' +
+      '<button class="btn sec sm" data-t="' + esc(p.code) + '">' + (p.on ? 'إيقاف' : 'تشغيل') + '</button></div></div>').join('');
+    P().querySelectorAll('[data-t]').forEach(b => b.onclick = async () => {
+      const p = byCode(b.dataset.t);
+      if (await run('toggleProduct', [p.code], p.name + (p.on ? ' اتوقف واختفى من صفحة الأوردر' : ' رجع يظهر في صفحة الأوردر'))) V.items();
+    });
+    P().querySelectorAll('[data-e]').forEach(b => b.onclick = () => V.edit(b.dataset.e));
+  },
+  edit(code) {
+    const p = byCode(code);
+    P().innerHTML = '<p class="title">تعديل: ' + esc(p.name) + '</p>' +
+      '<label>الاسم</label><input id="en" value="' + esc(p.name) + '">' +
+      '<div class="two"><div><label>الفئة</label><select id="ec">' + catOptions(p.cat) + '</select></div>' +
+      '<div><label>الوحدة</label><select id="eu">' + unitOptions(p.unit) + '</select></div></div>' +
+      '<div class="two"><div><label>نسبة الربح %</label><input id="em" type="number" value="' + p.margin + '"></div>' +
+      '<div><label>حد التنبيه</label><input id="emi" type="number" value="' + p.min + '"></div></div>' +
+      '<label>سعر الشرا</label><input id="ek" type="number" inputmode="decimal" value="' + (p.cost || '') + '" placeholder="مش متسجل">' +
+      '<p class="sub">سعر البيع بيتعدل من شاشة الأسعار، والكمية من الاستلام أو الجرد.</p>' +
+      '<div class="two"><div><button class="btn sec full" id="back">رجوع</button></div><div><button class="btn pri full" id="sv">حفظ</button></div></div>';
+    $('back').onclick = () => V.items();
+    $('sv').onclick = async () => {
+      const d = { code, name: $('en').value.trim(), cat: $('ec').value, unit: $('eu').value, margin: Number($('em').value), min: Number($('emi').value), cost: Number($('ek').value) || 0 };
+      if (!d.name) return toast('اكتب الاسم', false);
+      if (await run('updateProduct', [d], 'اتحفظ')) V.items();
+    };
+  },
+
+  /* ---------------- هالك ---------------- */
+  was() {
+    if (!D.products.length) { P().innerHTML = '<p class="sub">مفيش أصناف.</p>'; return; }
+    P().innerHTML = '<p class="title">تسجيل هالك</p>' +
+      '<label>الصنف</label><select id="ws">' + prodOptions(false) + '</select>' +
+      '<div class="two"><div><label>الكمية</label><input id="wq" type="number" inputmode="decimal" step="any"></div>' +
+      '<div><label>السبب</label><select id="wr"><option>باظ</option><option>صلاحية خلصت</option><option>اتكسر أو اتفتح</option><option>مرتجع من عميلة</option><option>تاني</option></select></div></div>' +
+      '<div id="wh" class="hide"></div>' +
+      '<button class="btn pri full" id="sv">سجّل الهالك</button>';
+    const chk = () => {
+      const p = byCode($('ws').value), q = Number($('wq').value);
+      if (q > 0) hint($('wh'), q > p.qty ? 'h-bad' : 'h-warn', q > p.qty ? 'الكمية أكبر من الرصيد (' + p.qty + ')' : 'الخسارة: ' + Math.round(q * p.cost * 100) / 100 + ' ج');
+      else $('wh').classList.add('hide');
+    };
+    $('ws').onchange = chk; $('wq').oninput = chk;
+    $('sv').onclick = async () => {
+      const p = byCode($('ws').value), q = Number($('wq').value);
+      if (!(q > 0)) return toast('اكتب الكمية', false);
+      if (q > p.qty) return toast('الكمية أكبر من الرصيد (' + p.qty + ')', false);
+      if (await run('recordWaste', [{ code: p.code, qty: q, reason: $('wr').value }], 'اتسجل هالك ' + q + ' ' + p.unit + ' ' + p.name)) V.was();
+    };
+  },
+
+  /* ---------------- جرد ---------------- */
+  cnt() {
+    if (!D.products.length) { P().innerHTML = '<p class="sub">مفيش أصناف.</p>'; return; }
+    P().innerHTML = '<p class="title">جرد</p>' +
+      '<label>الصنف</label><select id="cs">' + prodOptions(false) + '</select>' +
+      '<label>الكمية الموجودة فعلًا</label><input id="cq" type="number" inputmode="decimal" step="any">' +
+      '<div id="ch" class="hide"></div>' +
+      '<button class="btn pri full" id="sv">سجّل الجرد</button>';
+    const d = () => {
+      const p = byCode($('cs').value), v = $('cq').value;
+      if (v === '') return $('ch').classList.add('hide');
+      const f = Math.round((Number(v) - p.qty) * 100) / 100;
+      hint($('ch'), f === 0 ? 'h-ok' : 'h-warn', 'الشيت: ' + p.qty + ' · الفعلي: ' + Number(v) + ' · الفرق: <b>' + (f > 0 ? '+' : '') + f + '</b>');
+    };
+    $('cs').onchange = d; $('cq').oninput = d;
+    $('sv').onclick = async () => {
+      const p = byCode($('cs').value), v = $('cq').value;
+      if (v === '' || Number(v) < 0) return toast('اكتب الكمية الفعلية', false);
+      const f = Math.round((Number(v) - p.qty) * 100) / 100;
+      if (await run('recordCount', [{ code: p.code, actual: Number(v) }], f === 0 ? 'الجرد مظبوط ✅' : 'اتسجل فرق جرد ' + f + ' ' + p.unit)) V.cnt();
+    };
+  },
+
+  /* ---------------- النواقص ---------------- */
+  low() {
+    const list = D.products.filter(p => p.on && p.qty <= p.min).sort((a, b) => a.qty - b.qty);
+    if (!list.length) { P().innerHTML = '<div class="hint h-ok">مفيش أصناف قربت تخلص ✅</div>'; return; }
+    P().innerHTML = '<p class="title">أصناف قربت تخلص</p>' + list.map(p =>
+      '<div class="row"><div>' + esc(p.name) + ' <span class="pill low">' + (p.qty <= 0 ? 'خلص' : 'فاضل ' + p.qty) + '</span>' +
+      '<div class="sub">الحد ' + p.min + ' ' + esc(p.unit) + '</div></div>' +
+      '<button class="btn sec sm" data-r="' + esc(p.code) + '">استلام</button></div>').join('');
+    P().querySelectorAll('[data-r]').forEach(b => b.onclick = () => { open('rec'); $('rs').value = b.dataset.r; $('rs').onchange(); });
+  }
+};
+
+load();
+</script>
+</body>
+</html>

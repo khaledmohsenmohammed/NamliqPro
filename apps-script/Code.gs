@@ -356,7 +356,7 @@ function submitOrder(o) {
 
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
-  let no, sub = 0, total, paid = 0, lines = [], lows = [];
+  let no, sub = 0, total, paid = 0, lines = [], lows = [], disc = 0, pct = 0, orderRow = 0;
   try {
     const all = readProducts_();
     const byCode = {};
@@ -375,7 +375,10 @@ function submitOrder(o) {
       return { ok: false, type: 'price', changed, subtotal: s, fee: area.fee, total: s + area.fee, products: publicProducts_(all) };
     }
 
-    const preTotal = codes.reduce((t, c) => t + want[c].qty * byCode[c].price, 0) + area.fee;
+    const quote = discountQuote_(codes.map(c => ({ code: c, name: byCode[c].name, qty: want[c].qty, price: byCode[c].price, cost: byCode[c].cost })), o.discount);
+    if (!quote.ok) throw new Error(quote.error);
+    disc = quote.discount; pct = quote.pct;
+    const preTotal = quote.sub - disc + area.fee;
     paid = payType === 'full' ? preTotal : payType === 'deposit' ? round2_(Number(pay.amount) || 0) : 0;
     if (payType === 'deposit' && !(paid > 0 && paid < preTotal)) throw new Error('العربون لازم يكون أكبر من صفر وأقل من الإجمالي (' + preTotal + ' ج)');
 
@@ -392,30 +395,24 @@ function submitOrder(o) {
       lines.push(p.name + ' × ' + q);
       itemRows.push([no, now, p.code, p.name, q, p.price, q * p.price]);
     });
-    total = sub + area.fee;
+    total = sub - disc + area.fee;
 
     sh_(SH.ORDERS).appendRow([no, now, safe_(clean_(o.name, 60)), phone, area.name, safe_(clean_(o.address, 200)),
-      lines.join('، '), sub, area.fee, total, STATUS.NEW, safe_(clean_(o.notes, 200)), safe_(staff), due, '', '', '', payMethod, paid, round2_(total - paid), payStatus_(paid, total)]);
+      lines.join('، '), sub, area.fee, total, STATUS.NEW, safe_(clean_(o.notes, 200)), safe_(staff), due, '', '', '', payMethod, paid, round2_(total - paid), payStatus_(paid, total), '', '', pct || '', disc || '', '']);
+    orderRow = sh_(SH.ORDERS).getLastRow();
     if (paid > 0) sh_(SH.PAYMENTS).appendRow([now, no, paid, payMethod, safe_(payRef), safe_(staff), payType === 'full' ? 'دفع كامل مع الأوردر' : 'عربون']);
     const is = sh_(SH.ITEMS);
     is.getRange(is.getLastRow() + 1, 1, itemRows.length, 7).setValues(itemRows);
-    logChange_(no, staff, 'أوردر جديد', lines.join('، '), '', total);
+    logChange_(no, staff, 'أوردر جديد', lines.join('، ') + (pct ? ' · خصم ' + pct + '%' : ''), '', total);
     SpreadsheetApp.flush();
     var fresh = publicProducts_(all);
   } finally {
     lock.releaseLock();
   }
 
-  const msg = ['🛒 أوردر جديد #' + no, '✍️ سجّلته: ' + staff, '📍 ' + area.name, '📞 ' + phone];
-  msg.push(due ? '⏰ الميعاد: ' + fmtDue_(due) : '⚡ في أقرب وقت');
-  if (clean_(o.name, 60)) msg.push('👤 ' + clean_(o.name, 60));
-  if (clean_(o.address, 200)) msg.push('🏠 ' + clean_(o.address, 200));
-  msg.push('');
-  lines.forEach(l => msg.push('• ' + l));
-  msg.push('', '💰 الإجمالي: ' + total + ' ج' + (area.fee ? ' (منها توصيل ' + area.fee + ')' : ''));
-  msg.push(payLine_(payMethod, paid, total) + (payRef ? ' · رقم العملية ' + payRef : ''));
-  if (clean_(o.notes, 200)) msg.push('📝 ' + clean_(o.notes, 200));
-  sendTelegram_(msg.join('\n'));
+  const mid = sendTelegramMsg_(orderText_({ no, staff, area: area.name, phone, due, name: clean_(o.name, 60), address: clean_(o.address, 200),
+    lines, sub, pct, discount: disc, fee: area.fee, total, payMethod, paid, payRef, notes: clean_(o.notes, 200) }));
+  if (mid) sh_(SH.ORDERS).getRange(orderRow, OC.TG_MSG).setValue(mid);
   if (lows.length) sendTelegram_(lowText_(lows));
 
   return { ok: true, orderNo: no, total, products: fresh };
@@ -447,7 +444,7 @@ function staffUpdateOrder(pin, d) {
       text = '🛵 ' + head + ' خرج للتوصيل\n✍️ سجّلته: ' + staff;
     } else if (d.action === 'delivered') {
       const now = new Date();
-      const bal = balanceOf_(cur);
+      const bal = Math.max(0, balanceOf_(cur));
       const got = round2_(Number(d.collected) || 0);
       if (got < 0 || got > bal) throw new Error('المبلغ المحصّل لازم يكون بين 0 و ' + bal + ' ج');
       let payNote = '';
@@ -504,6 +501,153 @@ function staffCount(pin, d) {
   });
   if (lines.length) sendTelegram_('📦 جرد · ' + lines.length + ' صنف\n✍️ سجّلته: ' + staff + '\n\n' + lines.join('\n'));
   return { changed: lines.length, products: publicProducts_(readProducts_()) };
+}
+
+/* ======================= تعديل الأوردر والخصم ======================= */
+
+// نص رسالة الأوردر في الجروب (الجديد، وكمان لما الرسالة الأصلية تتحدث بعد تعديل)
+function orderText_(x) {
+  const msg = ['🛒 أوردر جديد #' + x.no, '✍️ سجّلته: ' + x.staff, '📍 ' + x.area, '📞 ' + x.phone];
+  msg.push(x.due ? '⏰ الميعاد: ' + fmtDue_(x.due) : '⚡ في أقرب وقت');
+  if (x.name) msg.push('👤 ' + x.name);
+  if (x.address) msg.push('🏠 ' + x.address);
+  msg.push('');
+  x.lines.forEach(l => msg.push('• ' + l));
+  msg.push('');
+  if (x.discount > 0) msg.push('🧾 قيمة الأصناف: ' + x.sub + ' ج', '🏷️ خصم ' + x.pct + '%: −' + x.discount + ' ج');
+  msg.push('💰 الإجمالي: ' + x.total + ' ج' + (x.fee ? ' (منها توصيل ' + x.fee + ')' : ''));
+  msg.push(payLine_(x.payMethod, x.paid, x.total) + (x.payRef ? ' · رقم العملية ' + x.payRef : ''));
+  if (x.paid > x.total) msg.push('💸 لازم يترجع للعميلة ' + round2_(x.paid - x.total) + ' ج');
+  if (x.notes) msg.push('📝 ' + x.notes);
+  return msg.join('\n');
+}
+
+function balanceLine_(paid, total) {
+  if (paid > total) return '💸 لازم يترجع للعميلة ' + round2_(paid - total) + ' ج';
+  if (paid >= total) return '💳 مدفوع كامل';
+  if (paid > 0) return '💵 يتحصّل ' + round2_(total - paid) + ' ج (مدفوع ' + paid + ' ج)';
+  return '💵 يتحصّل ' + total + ' ج';
+}
+
+// b و a: {pct, discount, total}. changes: سطور الأصناف اللي اتغيرت
+function editText_(no, area, by, changes, b, a, paid) {
+  const out = ['✏️ أوردر #' + no + ' اتعدّل · ' + area, '✍️ عدّلته: ' + by];
+  changes.forEach(c => out.push('• ' + c));
+  out.push('💰 الإجمالي كان: ' + b.total + ' ج');
+  if (a.pct && b.pct && a.pct !== b.pct) out.push('🏷️ الخصم اتغير من ' + b.pct + '% لـ ' + a.pct + '%: −' + a.discount + ' ج');
+  else if (a.pct) out.push('🏷️ خصم ' + a.pct + '%: −' + a.discount + ' ج');
+  else if (b.pct) out.push('🏷️ الخصم اتشال (كان ' + b.pct + '%)');
+  out.push('💰 الإجمالي بقى: ' + a.total + ' ج');
+  out.push(balanceLine_(paid, a.total));
+  return out.join('\n');
+}
+
+function editableRow_(no) {
+  const s = sh_(SH.ORDERS);
+  ensureOrderCols_(s);
+  const r = findOrderRow_(no);
+  const o = readOrders_().find(x => x.row === r);
+  if (o.status === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى');
+  if (o.status === STATUS.DONE) throw new Error('الأوردر ده اتسلم خلاص');
+  return o;
+}
+
+// البنود متجمعة بالكود: [{code, name, qty, price}]
+function orderLinesOf_(no) {
+  const out = [];
+  orderItems_(no).forEach(x => {
+    const f = out.find(y => y.code === x.code);
+    if (f) f.qty += x.qty; else out.push({ code: x.code, name: x.name, qty: x.qty, price: x.price, date: x.date });
+  });
+  return out;
+}
+
+function getOrderForEdit(pin, no) {
+  pinRole_(pin);
+  const o = editableRow_(no);
+  const all = readProducts_();
+  return {
+    no: o.no, area: o.area, fee: o.fee, status: o.status, sub: o.sub, discountPct: o.discountPct, discount: o.discount, paid: o.paid, total: o.total,
+    items: orderLinesOf_(no).map(x => { const p = all.find(q => q.code === x.code); return { code: x.code, name: x.name, unit: p ? p.unit : '', qty: x.qty, price: x.price }; }),
+    products: publicProducts_(all)
+  };
+}
+
+// d: {no, items: [{code, qty}], discount, staff}
+function editOrder(pin, d) {
+  const role = pinRole_(pin);
+  d = d || {};
+  const by = role === 'admin' ? 'الأدمن' : (clean_(d.staff, 40) || 'غير معروف');
+  let text = '', tgMsg = 0, full = '', lows = [];
+  withLock_(() => {
+    const o = editableRow_(d.no);
+    const old = orderLinesOf_(o.no);
+    const all = readProducts_();
+    const lines = buildLines_(d.items, o.no, all);
+    if (!lines.length) throw new Error('لازم صنف واحد على الأقل. لو العميلة مش عايزة حاجة الغي الأوردر');
+    const short = [];
+    lines.forEach(l => {
+      const was = old.find(x => x.code === l.code);
+      if (!was && !l.p.on) short.push(l.name + ' مش متاح');
+      const avail = round2_(l.p.qty + (was ? was.qty : 0));
+      if (l.qty > avail) short.push(l.name + ' المتاح ' + avail);
+      if (!Number.isInteger(l.qty) || l.qty > 1000) throw new Error('كمية غير صحيحة');
+    });
+    if (short.length) throw new Error('الكمية مش كفاية: ' + short.join('، '));
+    const q = discountQuote_(lines, d.discount);
+    if (!q.ok) throw new Error(q.error);
+
+    const changes = [];
+    lines.forEach(l => {
+      const was = old.find(x => x.code === l.code);
+      if (!was) changes.push('➕ ' + l.name + ' × ' + l.qty);
+      else if (was.qty !== l.qty) changes.push(l.name + ': ' + was.qty + ' ← ' + l.qty);
+    });
+    const removed = old.filter(x => !lines.some(l => l.code === x.code));
+    removed.forEach(x => changes.push('➖ ' + x.name));
+    if (!changes.length && q.pct === o.discountPct) throw new Error('مفيش تغيير');
+
+    // المخزون: الفرق بس
+    lines.concat(removed.map(x => ({ code: x.code, qty: 0, price: x.price, p: all.find(p => p.code === x.code) }))).forEach(l => {
+      const was = old.find(x => x.code === l.code);
+      const diff = round2_(l.qty - (was ? was.qty : 0));
+      if (!diff || !l.p) return;
+      const before = l.p.qty;
+      setQty_(l.p, l.p.qty - diff);
+      addMove_(l.p, 'تعديل أوردر', -diff, l.price, 'أوردر #' + o.no, '', by, '');
+      if (before > l.p.min && l.p.qty <= l.p.min) lows.push(l.p);
+    });
+
+    // البنود: بتتكتب من جديد بنفس تاريخ الأوردر
+    const is = sh_(SH.ITEMS);
+    orderItems_(o.no).map(x => x.row).sort((a, b) => b - a).forEach(r => is.deleteRow(r));
+    const date = old.length && old[0].date instanceof Date ? old[0].date : o.date;
+    const rows = lines.map(l => [o.no, date, l.code, l.name, l.qty, l.price, round2_(l.qty * l.price)]);
+    is.getRange(is.getLastRow() + 1, 1, rows.length, 7).setValues(rows);
+
+    const total = round2_(q.sub - q.discount + o.fee);
+    const s = sh_(SH.ORDERS);
+    const itemsText = lines.map(l => l.name + ' × ' + l.qty).join('، ');
+    s.getRange(o.row, OC.ITEMS, 1, 2).setValues([[itemsText, q.sub]]);
+    s.getRange(o.row, OC.TOTAL).setValue(total);
+    s.getRange(o.row, OC.BALANCE, 1, 2).setValues([[round2_(total - o.paid), payStatus_(o.paid, total)]]);
+    s.getRange(o.row, OC.DISC_PCT, 1, 2).setValues([[q.pct || '', q.discount || '']]);
+
+    const b = { pct: o.discountPct, discount: o.discount, total: o.total }, a = { pct: q.pct, discount: q.discount, total };
+    const discNote = a.pct !== b.pct ? (a.pct ? 'خصم ' + (b.pct ? b.pct + '% ← ' : '') + a.pct + '%' : 'الخصم اتشال (كان ' + b.pct + '%)') : '';
+    logChange_(o.no, by, changes.length ? 'تعديل أصناف' : 'خصم', changes.concat(discNote ? [discNote] : []).join('، '), o.total, total);
+    text = editText_(o.no, o.area, by, changes, b, a, o.paid);
+    tgMsg = o.tgMsg;
+    if (tgMsg) {
+      full = orderText_({ no: o.no, staff: o.by, area: o.area, phone: o.phone, due: o.due, name: o.name, address: o.address,
+        lines: lines.map(l => l.name + ' × ' + l.qty), sub: q.sub, pct: q.pct, discount: q.discount, fee: o.fee, total,
+        payMethod: o.payMethod, paid: o.paid, payRef: '', notes: o.notes }) + '\n\n✏️ اتعدّل ' + fmtDue_(new Date()) + ' · ' + by;
+    }
+  });
+  if (tgMsg) editTelegram_(tgMsg, full);
+  sendTelegramMsg_(text, tgMsg);
+  if (lows.length) sendTelegram_(lowText_(lows));
+  return role === 'admin' ? adminData_() : openOrders_();
 }
 
 function checkReminders() {
@@ -1402,30 +1546,43 @@ function lowText_(list) {
     '• ' + p.name + ': ' + (p.qty <= 0 ? 'خلص خالص' : 'فاضل ' + p.qty + ' ' + p.unit) + ' (الحد ' + p.min + ')').join('\n');
 }
 
-function sendTelegram_(text, retried) {
+function sendTelegram_(text) { return !!sendTelegramMsg_(text); }
+
+// بيبعت للجروب ويرجع رقم الرسالة (أو 0). replyTo: رد على رسالة معينة
+function sendTelegramMsg_(text, replyTo) {
+  const j = tgCall_('sendMessage', { text: text, disable_web_page_preview: true, reply_to_message_id: replyTo || undefined, allow_sending_without_reply: true });
+  return j && j.result && j.result.message_id ? Number(j.result.message_id) : 0;
+}
+
+// بيعدّل رسالة البوت القديمة في الجروب
+function editTelegram_(messageId, text) {
+  return !!tgCall_('editMessageText', { message_id: Number(messageId), text: text, disable_web_page_preview: true });
+}
+
+function tgCall_(method, body, retried) {
   const token = props_().getProperty('TG_TOKEN');
   const chat = props_().getProperty('TG_CHAT');
-  if (!token || !chat || !text) return false;
+  if (!token || !chat || !body.text) return null;
   try {
-    const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
+    const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/' + method, {
       method: 'post',
       contentType: 'application/json',
-      payload: JSON.stringify({ chat_id: chat, text: text, disable_web_page_preview: true }),
+      payload: JSON.stringify(Object.assign({ chat_id: chat }, body)),
       muteHttpExceptions: true
     });
+    let j = {};
+    try { j = JSON.parse(res.getContentText()); } catch (e) {}
     if (res.getResponseCode() === 400 && !retried) {
-      let j = {};
-      try { j = JSON.parse(res.getContentText()); } catch (e) {}
       const to = j.parameters && j.parameters.migrate_to_chat_id;
       if (to) {
         props_().setProperty('TG_CHAT', String(to));
-        return sendTelegram_(text, true);
+        return tgCall_(method, body, true);
       }
     }
-    return res.getResponseCode() === 200;
+    return res.getResponseCode() === 200 ? j : null;
   } catch (e) {
     console.error('Telegram: ' + e);
-    return false;
+    return null;
   }
 }
 

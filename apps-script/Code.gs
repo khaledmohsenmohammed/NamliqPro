@@ -783,17 +783,20 @@ function adminRange(pin, from, to) {
   if (!ok(from) || !ok(to)) throw new Error('اختار التاريخ صح');
   if (from > to) { const x = from; from = to; to = x; }
   const all = readOrders_(), orders = [], cancelled = [];
+  const log = readLog_(), ctx = adminCtx_(log);
   all.forEach(o => {
     const k = dayKey_(o.date);
     if (!k || k < from || k > to) return;
-    (o.status === STATUS.CANCEL ? cancelled : orders).push(orderView_(o));
+    (o.status === STATUS.CANCEL ? cancelled : orders).push(adminView_(o, ctx));
   });
   orders.reverse(); cancelled.reverse();
+  const history = log.filter(x => { const k = dayKey_(x.date); return k && k >= from && k <= to; }).reverse().slice(0, 300).map(logView_);
   return {
     from, to,
     orders: orders.slice(0, 300), cancelled: cancelled.slice(0, 300),
     totalOrders: orders.length, totalCancelled: cancelled.length,
-    summary: summary_(all, [from, to]).range
+    summary: summary_(all, [from, to]).range,
+    history
   };
 }
 
@@ -1450,18 +1453,58 @@ function summary_(all, range) {
   return out;
 }
 
+/* ========================= سجل التعديلات (الأدمن) ========================= */
+
+function readLog_() {
+  const s = SpreadsheetApp.getActive().getSheetByName(SH.LOG);
+  if (!s || s.getLastRow() < 2) return [];
+  return s.getRange(2, 1, s.getLastRow() - 1, LOG_HEADERS.length).getValues()
+    .map(r => ({ date: r[0], no: Number(r[1]), by: String(r[2] || ''), type: String(r[3] || ''), details: String(r[4] || ''), before: r[5], after: r[6] }))
+    .filter(x => x.no);
+}
+
+function logView_(x) {
+  return { no: x.no, time: x.date instanceof Date ? fmtDue_(x.date) : '', by: x.by, type: x.type, details: x.details, before: x.before === '' ? '' : Number(x.before), after: x.after === '' ? '' : Number(x.after) };
+}
+
+function orderHistory(pin, no) {
+  checkAdmin_(pin);
+  return readLog_().filter(x => x.no === Number(no)).map(logView_);
+}
+
+// بيتحسب مرة واحدة لكل طلب من الأدمن: الأوردرات اللي اتعدلت، والبنود، وأسعار الشرا
+function adminCtx_(log) {
+  const edited = {}, items = {}, cost = {};
+  log.forEach(x => { if (x.type === 'تعديل أصناف' || x.type === 'خصم') edited[x.no] = true; });
+  const s = sh_(SH.ITEMS), n = s.getLastRow() - 1;
+  if (n > 0) s.getRange(2, 1, n, 7).getValues().forEach(r => { const k = Number(r[0]); (items[k] = items[k] || []).push({ code: String(r[2]), qty: Number(r[4]) || 0, price: Number(r[5]) || 0 }); });
+  readProducts_().forEach(p => { cost[p.code] = p.cost; });
+  return { edited, items, cost };
+}
+
+// الأوردر في الأدمن: زي orderView_ وكمان اتعدّل ولا لأ، والربح بعد الخصم (null لو فيه صنف من غير سعر شرا)
+function adminView_(o, ctx) {
+  const v = orderView_(o);
+  v.edited = !!ctx.edited[o.no];
+  const its = ctx.items[o.no] || [];
+  v.profit = its.length && its.every(x => ctx.cost[x.code] > 0) ? round2_(its.reduce((t, x) => t + x.qty * (x.price - ctx.cost[x.code]), 0) - o.discount) : null;
+  return v;
+}
+
 function adminData_() {
   const products = readProducts_();
   const t = today_();
   let todayCount = 0, todaySales = 0;
   const orders = [], cancelled = [];
   const all = readOrders_();
+  const log = readLog_(), ctx = adminCtx_(log);
   all.forEach(o => {
     const isToday = dayKey_(o.date) === t;
-    if (o.status === STATUS.CANCEL) { cancelled.push(orderView_(o)); return; }
+    if (o.status === STATUS.CANCEL) { cancelled.push(adminView_(o, ctx)); return; }
     if (isToday && o.status !== STATUS.CANCEL) { todayCount++; todaySales += o.total; }
-    if (isToday || (o.status !== STATUS.DONE && o.status !== STATUS.CANCEL) || (o.due && dayKey_(o.due) === t) || (o.status === STATUS.DONE && o.balance > 0)) orders.push(orderView_(o));
+    if (isToday || (o.status !== STATUS.DONE && o.status !== STATUS.CANCEL) || (o.due && dayKey_(o.due) === t) || (o.status === STATUS.DONE && o.balance > 0)) orders.push(adminView_(o, ctx));
   });
+  const weekAgo = Utilities.formatDate(new Date(Date.now() - 6 * 86400000), TZ, 'yyyy-MM-dd');
   orders.reverse(); cancelled.reverse();
   return {
     products: products.map(p => ({ code: p.code, name: p.name, cat: p.cat, unit: p.unit, cost: p.cost, margin: p.margin, price: p.price, qty: p.qty, min: p.min, on: p.on })),
@@ -1471,7 +1514,8 @@ function adminData_() {
     orders: orders.slice(0, 60),
     cancelled: cancelled.slice(0, 60),
     cancelReasons: CANCEL_REASONS,
-    summary: summary_(all)
+    summary: summary_(all),
+    history: log.filter(x => dayKey_(x.date) >= weekAgo).reverse().slice(0, 200).map(logView_)
   };
 }
 

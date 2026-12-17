@@ -17,7 +17,8 @@ const SH = {
   PRICES: 'سجل الأسعار',
   AREAS: 'المناطق',
   SETTINGS: 'الإعدادات',
-  PAYMENTS: 'المدفوعات'
+  PAYMENTS: 'المدفوعات',
+  LOG: 'سجل التعديلات'
 };
 
 const HEADERS = {
@@ -33,7 +34,11 @@ const HEADERS = {
 
 // أرقام الأعمدة (بتبدأ من 1)
 const PC = { CODE: 1, NAME: 2, CAT: 3, UNIT: 4, COST: 5, MARGIN: 6, PRICE: 7, QTY: 8, MIN: 9, ON: 10, UPDATED: 11 };
-const OC = { NO: 1, DATE: 2, NAME: 3, PHONE: 4, AREA: 5, ADDR: 6, ITEMS: 7, SUB: 8, FEE: 9, TOTAL: 10, STATUS: 11, NOTES: 12, BY: 13, DUE: 14, DELIVERED: 15, POSTPONES: 16, REMINDED: 17, PAY_METHOD: 18, PAID: 19, BALANCE: 20, PAY_STATUS: 21, CANCEL_REASON: 22, REFUNDED: 23 };
+const OC = { NO: 1, DATE: 2, NAME: 3, PHONE: 4, AREA: 5, ADDR: 6, ITEMS: 7, SUB: 8, FEE: 9, TOTAL: 10, STATUS: 11, NOTES: 12, BY: 13, DUE: 14, DELIVERED: 15, POSTPONES: 16, REMINDED: 17, PAY_METHOD: 18, PAID: 19, BALANCE: 20, PAY_STATUS: 21, CANCEL_REASON: 22, REFUNDED: 23, DISC_PCT: 24, DISC: 25, TG_MSG: 26 };
+
+// الأعمدة اللي بعد 21 بتتعمل لوحدها أول مرة تتحتاج
+const EXTRA_ORDER_COLS = { 22: 'سبب الإلغاء', 23: 'الفلوس اترجعت', 24: 'الخصم %', 25: 'قيمة الخصم', 26: 'رسالة تليجرام' };
+const LOG_HEADERS = ['التاريخ', 'رقم الأوردر', 'بواسطة', 'النوع', 'التفاصيل', 'الإجمالي قبل', 'الإجمالي بعد'];
 const MC = { EXPIRY: 11 };
 
 const STATUS = { NEW: 'جديد', PREP: 'بيتجهز', LATER: 'اتأجل', OUT: 'خرج', DONE: 'اتسلم', CANCEL: 'اتلغى' };
@@ -374,6 +379,7 @@ function submitOrder(o) {
     paid = payType === 'full' ? preTotal : payType === 'deposit' ? round2_(Number(pay.amount) || 0) : 0;
     if (payType === 'deposit' && !(paid > 0 && paid < preTotal)) throw new Error('العربون لازم يكون أكبر من صفر وأقل من الإجمالي (' + preTotal + ' ج)');
 
+    ensureOrderCols_(sh_(SH.ORDERS));
     no = nextNumber_('ORDER_NO', 1000);
     const now = new Date();
     const itemRows = [];
@@ -393,6 +399,7 @@ function submitOrder(o) {
     if (paid > 0) sh_(SH.PAYMENTS).appendRow([now, no, paid, payMethod, safe_(payRef), safe_(staff), payType === 'full' ? 'دفع كامل مع الأوردر' : 'عربون']);
     const is = sh_(SH.ITEMS);
     is.getRange(is.getLastRow() + 1, 1, itemRows.length, 7).setValues(itemRows);
+    logChange_(no, staff, 'أوردر جديد', lines.join('، '), '', total);
     SpreadsheetApp.flush();
     var fresh = publicProducts_(all);
   } finally {
@@ -436,6 +443,7 @@ function staffUpdateOrder(pin, d) {
     const head = 'أوردر #' + d.no + ' · ' + cur[OC.AREA - 1];
     if (d.action === 'out') {
       s.getRange(r, OC.STATUS).setValue(STATUS.OUT);
+      logChange_(d.no, staff, 'تغيير حالة', st + ' ← ' + STATUS.OUT, cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
       text = '🛵 ' + head + ' خرج للتوصيل\n✍️ سجّلته: ' + staff;
     } else if (d.action === 'delivered') {
       const now = new Date();
@@ -451,6 +459,7 @@ function staffUpdateOrder(pin, d) {
       const left = round2_(bal - got);
       s.getRange(r, OC.STATUS).setValue(STATUS.DONE);
       s.getRange(r, OC.DELIVERED).setValue(now);
+      logChange_(d.no, staff, 'اتسلم', (got > 0 ? 'اتحصّل ' + got + ' ج (' + (PAY_METHODS.indexOf(d.method) > -1 ? d.method : 'كاش') + ')' : 'من غير تحصيل') + (left > 0 ? ' · لسه باقي ' + left + ' ج' : ''), cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
       text = '✅ ' + head + ' اتسلم\n✍️ سجّلته: ' + staff + '\n🕒 ' + fmtDue_(now) + payNote + (left > 0 ? '\n⚠️ لسه باقي على العميلة ' + left + ' ج' : '\n💳 الحساب خالص');
     } else if (d.action === 'postpone') {
       const due = new Date(Number(d.due));
@@ -463,6 +472,7 @@ function staffUpdateOrder(pin, d) {
       s.getRange(r, OC.DUE).setValue(due);
       s.getRange(r, OC.POSTPONES).setValue(safe_(log ? log + '\n' + entry : entry));
       s.getRange(r, OC.REMINDED).setValue('');
+      logChange_(d.no, staff, 'تأجيل', 'من ' + old + ' لـ ' + fmtDue_(due) + ' (' + reason + ')', cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
       text = '⏰ ' + head + ' اتأجل\n✍️ سجّلته: ' + staff + '\nالميعاد الجديد: ' + fmtDue_(due) + '\nالسبب: ' + reason;
     } else {
       throw new Error('عملية غير معروفة');
@@ -539,7 +549,7 @@ function readOrders_() {
   const s = sh_(SH.ORDERS);
   const n = s.getLastRow() - 1;
   if (n < 1) return [];
-  return s.getRange(2, 1, n, Math.min(OC.REFUNDED, s.getMaxColumns())).getValues().map((r, i) => ({
+  return s.getRange(2, 1, n, Math.min(OC.TG_MSG, s.getMaxColumns())).getValues().map((r, i) => ({
     row: i + 2,
     no: Number(r[OC.NO - 1]),
     date: r[OC.DATE - 1],
@@ -561,7 +571,12 @@ function readOrders_() {
     balance: balanceOf_(r),
     payStatus: String(r[OC.PAY_STATUS - 1] || ''),
     cancelReason: String(r[OC.CANCEL_REASON - 1] || ''),
-    refunded: String(r[OC.REFUNDED - 1] || '')
+    refunded: String(r[OC.REFUNDED - 1] || ''),
+    sub: Number(r[OC.SUB - 1]) || 0,
+    fee: Number(r[OC.FEE - 1]) || 0,
+    discountPct: Number(r[OC.DISC_PCT - 1]) || 0,
+    discount: Number(r[OC.DISC - 1]) || 0,
+    tgMsg: Number(r[OC.TG_MSG - 1]) || 0
   })).filter(o => o.no);
 }
 
@@ -579,6 +594,7 @@ function orderView_(o) {
     postpones: o.postpones,
     payMethod: o.payMethod, paid: o.paid, balance: o.balance, payStatus: o.payStatus,
     cancelReason: o.cancelReason, refunded: o.refunded,
+    sub: o.sub, fee: o.fee, discountPct: o.discountPct, discount: o.discount,
     late: !!target && Date.now() > target && o.status !== STATUS.DONE && o.status !== STATUS.CANCEL
   };
 }
@@ -604,6 +620,7 @@ function addPayment(pin, no, amount, method) {
     const bal = balanceOf_(cur);
     if (!(amount > 0) || amount > bal) throw new Error('المبلغ لازم يكون أكبر من صفر ومش أكتر من الباقي (' + bal + ' ج)');
     left = recordPayment_(r, cur, amount, method, '', 'الأدمن', 'دفعة');
+    logChange_(no, 'الأدمن', 'دفعة', amount + ' ج (' + method + ')' + (left > 0 ? ' · الباقي ' + left + ' ج' : ' · الحساب خالص'), cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
   });
   sendTelegram_('💰 دفعة على أوردر #' + no + ': ' + amount + ' ج (' + method + ')' + (left > 0 ? '\nالباقي: ' + left + ' ج' : '\n💳 الحساب خالص'));
   return adminData_();
@@ -798,6 +815,9 @@ function setOrderStatus(pin, no, status, reason, note) {
     if (status === STATUS.CANCEL) { cancelOrderStock_(no, 'الأدمن'); cancelled = true; refund = Number(s.getRange(i + 2, OC.PAID).getValue()) || 0; ensureCancelCol_(s); s.getRange(i + 2, OC.CANCEL_REASON).setValue(safe_(why + ' · ' + fmtDue_(new Date()))); }
     cell.setValue(status);
     if (status === STATUS.DONE) s.getRange(i + 2, OC.DELIVERED).setValue(new Date());
+    const tot = s.getRange(i + 2, OC.TOTAL).getValue();
+    if (status === STATUS.CANCEL) logChange_(no, 'الأدمن', 'إلغاء', why + (refund ? ' · كانت دافعة ' + refund + ' ج' : ''), tot, tot);
+    else logChange_(no, 'الأدمن', 'تغيير حالة', old + ' ← ' + status, tot, tot);
   });
   if (cancelled) sendTelegram_('❌ أوردر #' + no + ' اتلغى والكميات رجعت المخزون' + '\n📝 السبب: ' + why + (refund ? '\n💸 العميلة كانت دافعة ' + refund + ' ج، لازم يترجعولها' : ''));
   return adminData_();
@@ -824,6 +844,8 @@ function markRefunded(pin, no, method) {
     const c = s.getRange(i + 2, OC.REFUNDED);
     if (String(c.getValue()).trim()) throw new Error('الفلوس دي متسجل إنها اترجعت قبل كده');
     c.setValue(paid + ' ج · ' + method + ' · ' + Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm'));
+    const tot = s.getRange(i + 2, OC.TOTAL).getValue();
+    logChange_(no, 'الأدمن', 'الفلوس اترجعت', paid + ' ج (' + method + ')', tot, tot);
   });
   sendTelegram_('💸 فلوس أوردر #' + no + ' الملغي اترجعت للعميلة: ' + paid + ' ج (' + method + ')');
   return adminData_();
@@ -841,12 +863,16 @@ function handleEdit(e) {
     SpreadsheetApp.getActive().toast('الأوردر الملغي ما ينفعش يرجع. اعمل أوردر جديد.');
     return;
   }
+  const tot = s.getRange(r.getRow(), OC.TOTAL).getValue();
   if (newV === STATUS.CANCEL && oldV !== STATUS.CANCEL) {
     const no = s.getRange(r.getRow(), OC.NO).getValue();
     withLock_(() => cancelOrderStock_(no, 'من الشيت'));
     const why = cancelReasonFromSheet_(s, r.getRow());
+    logChange_(no, 'من الشيت', 'إلغاء', why, tot, tot);
     sendTelegram_('❌ أوردر #' + no + ' اتلغى والكميات رجعت المخزون' + '\n📝 السبب: ' + why);
     SpreadsheetApp.getActive().toast('اتلغى أوردر #' + no + ' والكميات رجعت');
+  } else if (newV !== oldV && Object.values(STATUS).indexOf(newV) > -1) {
+    logChange_(s.getRange(r.getRow(), OC.NO).getValue(), 'من الشيت', 'تغيير حالة', (oldV || '') + ' ← ' + newV, tot, tot);
   }
 }
 
@@ -1151,6 +1177,32 @@ function ensureCancelCol_(s) {
   if (s.getMaxColumns() < OC.CANCEL_REASON) s.insertColumnsAfter(s.getMaxColumns(), OC.CANCEL_REASON - s.getMaxColumns());
   const h = s.getRange(1, OC.CANCEL_REASON);
   if (!String(h.getValue()).trim()) h.setValue('سبب الإلغاء').setFontWeight('bold').setBackground('#F7E1DE').setFontColor('#4A2335');
+}
+
+// الأعمدة من 22 لـ 26 في شيت الأوردرات بعناوينها
+function ensureOrderCols_(s) {
+  if (s.getMaxColumns() < OC.TG_MSG) s.insertColumnsAfter(s.getMaxColumns(), OC.TG_MSG - s.getMaxColumns());
+  Object.keys(EXTRA_ORDER_COLS).forEach(c => {
+    const h = s.getRange(1, Number(c));
+    if (!String(h.getValue()).trim()) h.setValue(EXTRA_ORDER_COLS[c]).setFontWeight('bold').setBackground('#F7E1DE').setFontColor('#4A2335');
+  });
+}
+
+// شيت "سجل التعديلات": سطر لكل تغيير في أي أوردر
+function logSheet_() {
+  const ss = SpreadsheetApp.getActive();
+  let s = ss.getSheetByName(SH.LOG);
+  if (!s) {
+    s = ss.insertSheet(SH.LOG);
+    s.setRightToLeft(true);
+    s.getRange(1, 1, 1, LOG_HEADERS.length).setValues([LOG_HEADERS]).setFontWeight('bold').setBackground('#F7E1DE').setFontColor('#4A2335');
+    s.setFrozenRows(1);
+  }
+  return s;
+}
+
+function logChange_(no, by, type, details, before, after) {
+  logSheet_().appendRow([new Date(), Number(no), safe_(by || ''), type, safe_(details || ''), before === '' || before == null ? '' : before, after === '' || after == null ? '' : after]);
 }
 
 // الفلوس اللي اترجعت في يوم معين (من عمود 23). المبلغ من عمود المدفوع، والطريقة والتاريخ من نص العمود

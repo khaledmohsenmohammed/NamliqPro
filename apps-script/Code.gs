@@ -49,6 +49,9 @@ const CANCEL_REASONS = ['العميلة لغت', 'العميلة مش بترد',
 
 const PAY_METHODS = ['كاش', 'InstaPay', 'فودافون كاش'];
 
+// الخصم بيترفض لو ربح الأوردر بعده قل عن النسبة دي من إجمالي الأوردر بعد الخصم (من غير التوصيل)
+const MIN_PROFIT_PCT = 10;
+
 // رد البوت لما حد يكتب في الجروب كلمة من الكلمات دي
 const INSTAPAY_REPLY = 'https://ipn.eg/S/kmmmoh/instapay/0YFdcq\n\nClick the link to send money to\nkmmmoh@instapay\nPowered by InstaPay';
 const INSTAPAY_WORDS = ['انستا', 'instapay', 'insta pay', 'insta', 'لينك الدفع', 'لنك الدفع', 'رابط الدفع', 'لينك دفع'];
@@ -1274,6 +1277,72 @@ function adminData_() {
     cancelReasons: CANCEL_REASONS,
     summary: summary_(all)
   };
+}
+
+/* ============================== الخصم ============================== */
+
+// lines: [{code, name, qty, price, cost}]. الخصم على قيمة الأصناف بس ومقرب لأقرب جنيه
+function discountQuote_(lines, pct) {
+  const sub = round2_(lines.reduce((t, l) => t + l.qty * l.price, 0));
+  const gross = round2_(lines.reduce((t, l) => t + l.qty * (l.price - (Number(l.cost) || 0)), 0));
+  const missing = lines.filter(l => !(Number(l.cost) > 0)).map(l => l.name);
+  const discOf = p => Math.round(sub * p / 100);
+  const fits = p => { const d = discOf(p), net = sub - d; return net > 0 && (gross - d) / net >= MIN_PROFIT_PCT / 100 - 1e-9; };
+  let maxPct = 0;
+  if (!missing.length) for (let p = 100; p > 0; p--) if (fits(p)) { maxPct = p; break; }
+  const q = { sub, pct: 0, discount: 0, profit: gross, marginPct: sub ? round2_(gross / sub * 100) : 0, maxPct, missing, ok: true, error: '' };
+  const n = pct === '' || pct == null ? 0 : Number(pct);
+  if (!Number.isInteger(n) || n < 0 || n > 100) return Object.assign(q, { ok: false, error: 'نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100' });
+  if (!n) return q;
+  q.pct = n;
+  if (missing.length) return Object.assign(q, { ok: false, error: 'سجّل سعر الشرا للأصناف دي الأول: ' + missing.join('، ') });
+  if (!fits(n)) return Object.assign(q, { ok: false, error: 'أقصى خصم مسموح للأوردر ده ' + maxPct + '%' });
+  q.discount = discOf(n);
+  q.profit = round2_(gross - q.discount);
+  q.marginPct = round2_(q.profit / (sub - q.discount) * 100);
+  return q;
+}
+
+// بنود أوردر من شيت "بنود الأوردرات"
+function orderItems_(no) {
+  const s = sh_(SH.ITEMS), n = s.getLastRow() - 1;
+  if (n < 1) return [];
+  return s.getRange(2, 1, n, 7).getValues().map((r, i) => ({ row: i + 2, no: Number(r[0]), date: r[1], code: String(r[2]), name: String(r[3]), qty: Number(r[4]) || 0, price: Number(r[5]) || 0 }))
+    .filter(x => x.no === Number(no));
+}
+
+// items: [{code, qty}]. السعر الأصلي للأصناف اللي كانت في الأوردر، والسعر الحالي للجديد
+function buildLines_(items, no, all) {
+  all = all || readProducts_();
+  const old = {};
+  if (no) orderItems_(no).forEach(x => { old[x.code] = x.price; });
+  const want = {}, order = [];
+  (items || []).forEach(it => {
+    const code = String(it.code), q = Number(it.qty);
+    if (!(q > 0)) return;
+    if (!(code in want)) { want[code] = 0; order.push(code); }
+    want[code] += q;
+  });
+  return order.map(code => {
+    const p = all.find(x => x.code === code);
+    if (!p) throw new Error('الصنف مش موجود');
+    return { code, name: p.name, unit: p.unit, qty: want[code], price: code in old ? old[code] : p.price, cost: p.cost, p };
+  });
+}
+
+// الأدمن أو خلود واسراء
+function pinRole_(pin) {
+  const admin = props_().getProperty('ADMIN_PIN');
+  if (admin && String(pin || '') === String(admin)) { checkAdmin_(pin); return 'admin'; }
+  checkStaff_(pin);
+  return 'staff';
+}
+
+// للصفحة وهي بتكتب الخصم: من غير الربح ولا سعر الشرا
+function checkDiscount(pin, items, pct, no) {
+  pinRole_(pin);
+  const q = discountQuote_(buildLines_(items, no), pct);
+  return { ok: q.ok, error: q.error, maxPct: q.maxPct, sub: q.sub, pct: q.pct, discount: q.ok ? q.discount : 0 };
 }
 
 function lowText_(list) {

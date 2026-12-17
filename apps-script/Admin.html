@@ -463,6 +463,7 @@ const V = {
         (o.name || o.address ? '<div class="sub">' + esc([o.name, o.address].filter(Boolean).join(' · ')) + '</div>' : '') +
         (o.notes ? '<div class="sub">📝 ' + esc(o.notes) + '</div>' : '') +
         (c ? '<div class="sub" style="color:var(--red)">📝 سبب الإلغاء: ' + esc(o.cancelReason || 'مش متسجل') + '</div>' : '') +
+        (!c && o.balance < 0 ? '<div class="two" style="margin-top:6px;align-items:center"><div><select data-bm="' + o.no + '" style="padding:6px 8px;font-size:14px"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select></div><div style="flex:0 0 auto"><button class="btn pri sm" data-gb="' + o.no + '">💸 رجّعت الزيادة (' + (-o.balance) + ' ج)</button></div></div>' : '') +
         (c && o.paid > 0 && !o.refunded ? '<button class="btn pri sm" data-rf="' + o.no + '" data-amt="' + o.paid + '" data-rm="' + esc(o.payMethod || '') + '" style="margin-top:8px;width:100%">💸 رجّعت الفلوس</button>' : '') +
         '<div class="row" style="border:none;padding:6px 0 0"><div><b>' + o.total + ' ج</b> <a href="tel:' + tel + '">اتصال</a>' +
         '<a href="https://wa.me/2' + tel + '" target="_blank" rel="noopener">واتساب</a></div>' +
@@ -476,6 +477,10 @@ const V = {
     bindTabs();
     P().querySelectorAll('[data-rf]').forEach(b => b.onclick = () => refundBox(b));
     P().querySelectorAll('[data-ed]').forEach(b => b.onclick = () => openEdit(Number(b.dataset.ed)));
+    P().querySelectorAll('[data-gb]').forEach(b => b.onclick = async () => {
+      const no = Number(b.dataset.gb), m = P().querySelector('[data-bm="' + no + '"]').value;
+      if (await run('giveBackExtra', [no, m], 'أوردر #' + no + ': اتسجل إن الفلوس الزيادة اترجعت')) V.ord();
+    });
     P().querySelectorAll('[data-hi]').forEach(b => b.onclick = () => histBox(b));
     P().querySelectorAll('select[data-no]').forEach(sel => {
       const old = sel.value;

@@ -580,6 +580,16 @@ $('olist').addEventListener('click', async e => {
       d.collected = Number($('cgot').value) || 0;
       d.method = $('cmeth').value;
       if (d.collected < 0 || d.collected > od.balance) return modal('المبلغ مش مظبوط', 'لازم يكون بين 0 و ' + od.balance + ' ج.');
+    } else if (od.balance < 0) {
+      const p = modal('تسليم أوردر #' + no,
+        '<span class="out">💸 العميلة دافعة زيادة <b>' + (-od.balance) + ' ج</b> بعد تعديل الأوردر.</span><br>رجّعتيلها الفلوس دي وقت التسليم؟' +
+        '<label for="bmeth">رجعت بـ</label><select id="bmeth"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select>',
+        [{ t: 'اتسلم ورجّعت', v: 'back', cls: 'pri' }, { t: 'اتسلم، لسه ما رجّعتش', v: 'keep' }, { t: 'رجوع', v: false }]);
+      const ans = await p;
+      if (!ans) return;
+      d.collected = 0;
+      d.method = $('bmeth').value;
+      d.giveBack = ans === 'back';
     } else if (!await modal('تأكيد الاستلام', 'العميلة استلمت أوردر #' + no + '؟ (مدفوع كامل)', [{ t: 'أيوه، اتسلم', v: true, cls: 'pri' }, { t: 'رجوع', v: false }])) return;
   } else if (a === 'postpone') {
     const p = modal('تأجيل أوردر #' + no,

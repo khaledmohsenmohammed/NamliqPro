@@ -13,7 +13,7 @@ function a1Cols(a1) {
 
 class Range {
   constructor(sheet, row, col, nr, nc) {
-    if (col + nc - 1 > sheet.maxCols) throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
+    if (col + nc - 1 > sheet.maxCols || row + nr - 1 > sheet.maxRows) throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
     Object.assign(this, { sheet, row, col, nr, nc });
   }
   getValues() {
@@ -45,7 +45,7 @@ class Range {
   .forEach(m => { Range.prototype[m] = function () { return this; }; });
 
 class Sheet {
-  constructor(name, maxCols) { this.name = name; this.data = []; this.maxCols = maxCols || 26; }
+  constructor(name, maxCols, maxRows) { this.name = name; this.data = []; this.maxCols = maxCols || 26; this.maxRows = maxRows || 1000; }
   put(r, c, v) {
     if (typeof v === 'string' && v[0] === "'") v = v.slice(1);
     while (this.data.length < r) this.data.push([]);
@@ -61,17 +61,19 @@ class Sheet {
     return 0;
   }
   getLastColumn() { return this.data.reduce((m, r) => Math.max(m, r.reduce((k, v, i) => (v !== '' && v != null ? i + 1 : k), 0)), 0); }
-  getMaxRows() { return 1000; }
+  getMaxRows() { return this.maxRows; }
+  insertRowsAfter(after, n) { this.maxRows += n; this.data.splice(after, 0, ...Array.from({ length: n }, () => [])); return this; }
   getMaxColumns() { return this.maxCols; }
   insertColumnsAfter(after, n) { this.maxCols += n; return this; }
   appendRow(row) {
     if (row.length > this.maxCols) this.maxCols = row.length;
     const r = this.getLastRow() + 1;
+    if (r > this.maxRows) this.maxRows = r;
     row.forEach((v, c) => this.put(r, c + 1, v));
     return this;
   }
-  deleteRow(r) { this.data.splice(r - 1, 1); return this; }
-  deleteRows(r, n) { this.data.splice(r - 1, n); return this; }
+  deleteRow(r) { this.data.splice(r - 1, 1); this.maxRows--; return this; }
+  deleteRows(r, n) { this.data.splice(r - 1, n); this.maxRows -= n; return this; }
   setFrozenRows() { return this; }
   setRightToLeft() { return this; }
   rows() { return this.data.slice(1).filter(r => r.some(v => v !== '' && v != null)); }
@@ -100,7 +102,7 @@ function load(opts) {
   const cache = {};
   const ss = {
     getSheetByName: n => sheets[n] || null,
-    insertSheet: n => (sheets[n] = new Sheet(n, (opts.maxCols || {})[n])),
+    insertSheet: n => (sheets[n] = new Sheet(n, (opts.maxCols || {})[n], (opts.maxRows || {})[n])),
     deleteSheet: s => { delete sheets[s.name]; },
     getSheets: () => Object.values(sheets),
     setSpreadsheetTimeZone() {}, setActiveSheet() {}, toast() {}

@@ -401,8 +401,7 @@ function submitOrder(o) {
       lines.join('، '), sub, area.fee, total, STATUS.NEW, safe_(clean_(o.notes, 200)), safe_(staff), due, '', '', '', payMethod, paid, round2_(total - paid), payStatus_(paid, total), '', '', pct || '', disc || '', '']);
     orderRow = sh_(SH.ORDERS).getLastRow();
     if (paid > 0) sh_(SH.PAYMENTS).appendRow([now, no, paid, payMethod, safe_(payRef), safe_(staff), payType === 'full' ? 'دفع كامل مع الأوردر' : 'عربون']);
-    const is = sh_(SH.ITEMS);
-    is.getRange(is.getLastRow() + 1, 1, itemRows.length, 7).setValues(itemRows);
+    appendRows_(sh_(SH.ITEMS), itemRows);
     logChange_(no, staff, 'أوردر جديد', lines.join('، ') + (pct ? ' · خصم ' + pct + '%' : ''), '', total);
     SpreadsheetApp.flush();
     var fresh = publicProducts_(all);
@@ -448,16 +447,23 @@ function staffUpdateOrder(pin, d) {
       const got = round2_(Number(d.collected) || 0);
       if (got < 0 || got > bal) throw new Error('المبلغ المحصّل لازم يكون بين 0 و ' + bal + ' ج');
       let payNote = '';
+      const m = PAY_METHODS.indexOf(d.method) > -1 ? d.method : 'كاش';
       if (got > 0) {
-        const m = PAY_METHODS.indexOf(d.method) > -1 ? d.method : 'كاش';
         recordPayment_(r, cur, got, m, clean_(d.ref, 40), staff, 'تحصيل عند الاستلام');
         payNote = '\n💵 اتحصّل ' + got + ' ج (' + m + ')';
+      }
+      // العميلة دافعة أكتر من الإجمالي بعد تعديل
+      const extra = round2_(-balanceOf_(cur));
+      if (extra > 0) {
+        if (d.giveBack) { recordPayment_(r, cur, -extra, m, '', staff, 'رجوع فلوس زيادة'); payNote += '\n💸 اترجع للعميلة ' + extra + ' ج (' + m + ')'; }
+        else payNote += '\n💸 لسه لازم يترجع للعميلة ' + extra + ' ج';
       }
       const left = round2_(bal - got);
       s.getRange(r, OC.STATUS).setValue(STATUS.DONE);
       s.getRange(r, OC.DELIVERED).setValue(now);
-      logChange_(d.no, staff, 'اتسلم', (got > 0 ? 'اتحصّل ' + got + ' ج (' + (PAY_METHODS.indexOf(d.method) > -1 ? d.method : 'كاش') + ')' : 'من غير تحصيل') + (left > 0 ? ' · لسه باقي ' + left + ' ج' : ''), cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
-      text = '✅ ' + head + ' اتسلم\n✍️ سجّلته: ' + staff + '\n🕒 ' + fmtDue_(now) + payNote + (left > 0 ? '\n⚠️ لسه باقي على العميلة ' + left + ' ج' : '\n💳 الحساب خالص');
+      logChange_(d.no, staff, 'اتسلم', (got > 0 ? 'اتحصّل ' + got + ' ج (' + m + ')' : 'من غير تحصيل') + (left > 0 ? ' · لسه باقي ' + left + ' ج' : '') +
+        (extra > 0 ? (d.giveBack ? ' · اترجع للعميلة ' + extra + ' ج (' + m + ')' : ' · لسه لازم يترجع للعميلة ' + extra + ' ج') : ''), cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
+      text = '✅ ' + head + ' اتسلم\n✍️ سجّلته: ' + staff + '\n🕒 ' + fmtDue_(now) + payNote + (left > 0 ? '\n⚠️ لسه باقي على العميلة ' + left + ' ج' : extra > 0 && !d.giveBack ? '' : '\n💳 الحساب خالص');
     } else if (d.action === 'postpone') {
       const due = new Date(Number(d.due));
       if (isNaN(due.getTime()) || due.getTime() < Date.now() - 10 * 60000) throw new Error('اختار ميعاد جديد بعد دلوقتي');
@@ -618,12 +624,14 @@ function editOrder(pin, d) {
       if (before > l.p.min && l.p.qty <= l.p.min) lows.push(l.p);
     });
 
-    // البنود: بتتكتب من جديد بنفس تاريخ الأوردر
+    // البنود: بتتكتب على صفوف الأوردر نفسها بنفس التاريخ، والزيادة تحت، والناقص بيتمسح
     const is = sh_(SH.ITEMS);
-    orderItems_(o.no).map(x => x.row).sort((a, b) => b - a).forEach(r => is.deleteRow(r));
+    const at = orderItems_(o.no).map(x => x.row).sort((a, b) => a - b);
     const date = old.length && old[0].date instanceof Date ? old[0].date : o.date;
     const rows = lines.map(l => [o.no, date, l.code, l.name, l.qty, l.price, round2_(l.qty * l.price)]);
-    is.getRange(is.getLastRow() + 1, 1, rows.length, 7).setValues(rows);
+    rows.slice(0, at.length).forEach((r, i) => is.getRange(at[i], 1, 1, 7).setValues([r]));
+    appendRows_(is, rows.slice(at.length));
+    at.slice(rows.length).sort((a, b) => b - a).forEach(r => is.deleteRow(r));
 
     const total = round2_(q.sub - q.discount + o.fee);
     const s = sh_(SH.ORDERS);
@@ -767,6 +775,24 @@ function addPayment(pin, no, amount, method) {
     logChange_(no, 'الأدمن', 'دفعة', amount + ' ج (' + method + ')' + (left > 0 ? ' · الباقي ' + left + ' ج' : ' · الحساب خالص'), cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
   });
   sendTelegram_('💰 دفعة على أوردر #' + no + ': ' + amount + ' ج (' + method + ')' + (left > 0 ? '\nالباقي: ' + left + ' ج' : '\n💳 الحساب خالص'));
+  return adminData_();
+}
+
+// الأدمن بيسجل إن الفلوس الزيادة (بعد تعديل الأوردر) اترجعت للعميلة. بتتسجل دفعة بالسالب
+function giveBackExtra(pin, no, method) {
+  checkAdmin_(pin);
+  if (PAY_METHODS.indexOf(method) < 0) throw new Error('اختار الفلوس رجعت إزاي');
+  let extra = 0;
+  withLock_(() => {
+    const r = findOrderRow_(no);
+    const cur = sh_(SH.ORDERS).getRange(r, 1, 1, OC.PAY_STATUS).getValues()[0];
+    if (String(cur[OC.STATUS - 1]) === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى. استخدم "رجّعت الفلوس" في تاب الملغية');
+    extra = round2_(-balanceOf_(cur));
+    if (!(extra > 0)) throw new Error('مفيش فلوس زيادة على الأوردر ده');
+    recordPayment_(r, cur, -extra, method, '', 'الأدمن', 'رجوع فلوس زيادة');
+    logChange_(no, 'الأدمن', 'الفلوس اترجعت', 'اترجع للعميلة ' + extra + ' ج (' + method + ')', cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
+  });
+  sendTelegram_('💸 اترجع للعميلة ' + extra + ' ج (' + method + ') · أوردر #' + no + '\n✍️ سجّلها: الأدمن');
   return adminData_();
 }
 
@@ -1502,7 +1528,7 @@ function adminData_() {
     const isToday = dayKey_(o.date) === t;
     if (o.status === STATUS.CANCEL) { cancelled.push(adminView_(o, ctx)); return; }
     if (isToday && o.status !== STATUS.CANCEL) { todayCount++; todaySales += o.total; }
-    if (isToday || (o.status !== STATUS.DONE && o.status !== STATUS.CANCEL) || (o.due && dayKey_(o.due) === t) || (o.status === STATUS.DONE && o.balance > 0)) orders.push(adminView_(o, ctx));
+    if (isToday || (o.status !== STATUS.DONE && o.status !== STATUS.CANCEL) || (o.due && dayKey_(o.due) === t) || (o.status === STATUS.DONE && o.balance !== 0)) orders.push(adminView_(o, ctx));
   });
   const weekAgo = Utilities.formatDate(new Date(Date.now() - 6 * 86400000), TZ, 'yyyy-MM-dd');
   orders.reverse(); cancelled.reverse();
@@ -1543,6 +1569,14 @@ function discountQuote_(lines, pct) {
   return q;
 }
 
+// بيكتب صفوف تحت آخر صف، وبيزود صفوف في الشيت لو مفيش مكان
+function appendRows_(s, rows) {
+  if (!rows.length) return;
+  const start = s.getLastRow() + 1, need = start + rows.length - 1 - s.getMaxRows();
+  if (need > 0) s.insertRowsAfter(s.getMaxRows(), need);
+  s.getRange(start, 1, rows.length, rows[0].length).setValues(rows);
+}
+
 // بنود أوردر من شيت "بنود الأوردرات"
 function orderItems_(no) {
   const s = sh_(SH.ITEMS), n = s.getLastRow() - 1;
@@ -1572,10 +1606,18 @@ function buildLines_(items, no, all) {
 
 // الأدمن أو خلود واسراء
 function pinRole_(pin) {
-  const admin = props_().getProperty('ADMIN_PIN');
-  if (admin && String(pin || '') === String(admin)) { checkAdmin_(pin); return 'admin'; }
-  checkStaff_(pin);
-  return 'staff';
+  const admin = props_().getProperty('ADMIN_PIN'), staff = props_().getProperty('STAFF_PIN');
+  const p = String(pin || '');
+  if (admin && p === String(admin)) { checkAdmin_(pin); return 'admin'; }
+  if (staff && p === String(staff)) { checkStaff_(pin); return 'staff'; }
+  // رقم غلط: بيتحسب على الاتنين علشان محدش يجرب رقم الأدمن من غير قفل
+  let err = null;
+  [['admin', admin], ['staff', staff]].forEach(k => {
+    if (!k[1]) return;
+    try { guardPin_(k[0], pin, k[1]); } catch (e) { err = err && String(err.message).indexOf('LOCKED') > -1 ? err : e; }
+  });
+  if (!admin && !staff) checkStaff_(pin);
+  throw err || new Error('BAD_PIN');
 }
 
 // للصفحة وهي بتكتب الخصم: من غير الربح ولا سعر الشرا

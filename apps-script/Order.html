@@ -60,6 +60,11 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 .ok2{background:var(--sage);color:#fff}
 .hide{display:none!important}
 .loading{text-align:center;color:var(--muted);padding:40px 0}
+.dline{font-size:12px;color:var(--rose);font-weight:600}
+.box.tall{max-height:92vh;overflow:auto}
+.ebox .item{padding:8px 0}
+.etot{background:var(--blush);border-radius:10px;padding:8px 10px;margin-top:10px;font-size:14px}
+.good{color:#2F6B3E}
 </style>
 </head>
 <body>
@@ -109,6 +114,9 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
       <label for="dmode">ميعاد التوصيل *</label>
       <select id="dmode"><option value="now">في أقرب وقت</option><option value="later">ميعاد محدد (حجز)</option></select>
       <input id="due" type="datetime-local" class="hide" style="margin-top:8px">
+      <label for="disc">خصم % (اختياري)</label>
+      <input id="disc" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="0">
+      <div class="sub" id="dmsg"></div>
       <label for="ptype">الدفع *</label>
       <select id="ptype"><option value="cod">كاش عند الاستلام</option><option value="full">اتدفع كامل</option><option value="deposit">عربون</option></select>
       <div id="pbox" class="hide">
@@ -154,7 +162,7 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 
 <div class="bar hide" id="bar">
   <div class="in">
-    <div class="tot"><span class="sub" id="cnt">مفيش أصناف</span><br><b id="tot">0 ج</b></div>
+    <div class="tot"><span class="sub" id="cnt">مفيش أصناف</span><div class="dline hide" id="dline"></div><b id="tot">0 ج</b></div>
     <button class="btn pri" id="go">سجّل الأوردر</button>
   </div>
 </div>
@@ -164,6 +172,20 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
     <h3 id="mt"></h3>
     <div id="mb"></div>
     <div class="acts" id="ma"></div>
+  </div>
+</div>
+
+<div class="modal" id="emodal">
+  <div class="box tall ebox">
+    <h3 id="et"></h3>
+    <input id="esearch" placeholder="ضيف صنف: دوّر بالاسم" autocomplete="off">
+    <div id="elist"></div>
+    <label for="edisc">خصم %</label>
+    <input id="edisc" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="0">
+    <div class="sub" id="edmsg"></div>
+    <div class="etot" id="etot"></div>
+    <div class="err" id="eerr"></div>
+    <div class="acts"><button class="btn pri" id="esave">حفظ التعديل</button><button class="btn sec" id="eback">رجوع</button></div>
   </div>
 </div>
 
@@ -301,6 +323,31 @@ $('phone').addEventListener('input', () => $('phone').classList.remove('bad'));
 
 function fee() { const a = areas.find(x => x.name === $('area').value); return a ? a.fee : 0; }
 
+function pctOf(el) { const v = el.value.trim(); return v === '' ? 0 : Number(v); }
+function goodPct(n) { return Number.isInteger(n) && n >= 0 && n <= 100; }
+function discLabel(sub, pct, d) { return 'قبل الخصم ' + sub + ' · خصم ' + pct + '% (−' + d + ')'; }
+
+// الخصم: السيرفر بيقول أقصى خصم مسموح من غير ما يبين الربح
+let discQ = null, discKey = '', discT;
+function cartItems() { return Object.keys(cart).map(c => ({ code: c, qty: cart[c] })); }
+function scheduleDisc() {
+  clearTimeout(discT);
+  discT = setTimeout(async () => {
+    const items = cartItems(), pct = pctOf($('disc'));
+    const key = JSON.stringify(items) + '|' + pct;
+    if (key === discKey) return;
+    discKey = key;
+    if (!items.length) { discQ = null; $('dmsg').textContent = ''; return; }
+    if (!goodPct(pct)) { $('dmsg').innerHTML = '<span class="out">نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100</span>'; return; }
+    try {
+      const r = await call('checkDiscount', store.get(K_PIN), items, pct);
+      if (key !== discKey) return;
+      discQ = Object.assign(r, { key });
+      $('dmsg').innerHTML = !r.ok ? '<span class="out">' + esc(r.error) + '</span>' : r.maxPct ? 'أقصى خصم مسموح ' + r.maxPct + '%' : (pct ? '' : 'مفيش خصم متاح على الأوردر ده');
+    } catch (e) { discKey = ''; }
+  }, 400);
+}
+
 function updateTotal() {
   let sub = 0, count = 0;
   Object.keys(cart).forEach(c => {
@@ -308,9 +355,14 @@ function updateTotal() {
     if (p) { sub += cart[c] * p.price; count += cart[c]; }
   });
   const f = Object.keys(cart).length ? fee() : 0;
-  $('tot').textContent = (sub + f) + ' ج';
+  const pct = pctOf($('disc')), d = count && goodPct(pct) ? Math.round(sub * pct / 100) : 0;
+  $('tot').textContent = (sub - d + f) + ' ج';
   $('cnt').textContent = count ? count + ' قطعة' + (f ? ' + توصيل ' + f : '') : 'مفيش أصناف';
+  $('dline').textContent = d ? discLabel(sub, pct, d) : '';
+  $('dline').classList.toggle('hide', !d);
+  scheduleDisc();
 }
+$('disc').addEventListener('input', () => { $('disc').classList.remove('bad'); updateTotal(); });
 
 function fail(msg, field) {
   $('err').textContent = msg;
@@ -341,6 +393,9 @@ async function submit() {
     due = new Date($('due').value).getTime();
     if (!(due > Date.now())) return fail('الميعاد لازم يكون بعد دلوقتي', 'due');
   }
+  const discount = pctOf($('disc'));
+  if (!goodPct(discount)) return fail('نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100', 'disc');
+  if (discount && discQ && discQ.key === JSON.stringify(cartItems()) + '|' + discount && !discQ.ok) return fail(discQ.error, 'disc');
   const pay = { type: $('ptype').value, method: $('pmethod').value, amount: Number($('pamt').value) || 0, ref: $('pref').value };
   if (pay.type === 'deposit') {
     const tot = Number($('tot').textContent.replace(/[^\d.]/g, '')) || 0;
@@ -353,7 +408,7 @@ async function submit() {
     const r = await call('submitOrder', {
       pin: store.get(K_PIN), staff: store.get(K_NAME),
       name: $('cname').value, phone, area: $('area').value,
-      address: $('addr').value, notes: $('notes').value, items, due, pay
+      address: $('addr').value, notes: $('notes').value, items, due, pay, discount
     });
     if (r.ok) return done(r);
     products = r.products;
@@ -385,7 +440,8 @@ async function submit() {
 function done(r) {
   products = r.products;
   cart = {};
-  ['phone', 'cname', 'addr', 'notes', 'search'].forEach(id => $(id).value = '');
+  ['phone', 'cname', 'addr', 'notes', 'search', 'disc'].forEach(id => $(id).value = '');
+  $('dmsg').textContent = ''; discQ = null; discKey = '';
   $('area').value = '';
   $('dmode').value = 'now'; $('due').value = ''; $('due').classList.add('hide');
   $('ptype').value = 'cod'; $('pamt').value = ''; $('pref').value = ''; $('pbox').classList.add('hide');
@@ -441,13 +497,14 @@ function renderOpen() {
       '<div>' + esc(o.items) + '</div>' +
       (o.name || o.address ? '<div class="sub">' + esc([o.name, o.address].filter(Boolean).join(' · ')) + '</div>' : '') +
       (o.notes ? '<div class="sub">📝 ' + esc(o.notes) + '</div>' : '') +
-      '<div class="sub">' + (o.balance > 0 ? '💵 يتحصّل <b>' + o.balance + ' ج</b>' + (o.paid > 0 ? ' (مدفوع ' + o.paid + ' ' + esc(o.payMethod) + ')' : '') : '💳 مدفوع كامل (' + esc(o.payMethod) + ')') + '</div>' +
+      (o.discount ? '<div class="dline">' + discLabel(o.sub, o.discountPct, o.discount) + '</div>' : '') +
+      '<div class="sub">' + (o.balance > 0 ? '💵 يتحصّل <b>' + o.balance + ' ج</b>' + (o.paid > 0 ? ' (مدفوع ' + o.paid + ' ' + esc(o.payMethod) + ')' : '') : o.balance < 0 ? '<span class="out">💸 لازم يترجع للعميلة ' + (-o.balance) + ' ج</span> (مدفوع ' + o.paid + ' ' + esc(o.payMethod) + ')' : '💳 مدفوع كامل (' + esc(o.payMethod) + ')') + '</div>' +
       '<div class="orow"><b>' + o.total + ' ج</b><span><a href="tel:' + tel + '">اتصال</a><a href="https://wa.me/2' + tel + '" target="_blank" rel="noopener">واتساب</a></span></div>' +
       '<div class="acts3">' +
       (o.status !== 'خرج' ? '<button class="btn sec" data-a="out" data-n="' + o.no + '">🛵 خرج</button>' : '') +
       '<button class="btn ok2" data-a="delivered" data-n="' + o.no + '">✅ اتسلم</button>' +
       '<button class="btn sec" data-a="postpone" data-n="' + o.no + '">⏰ أجّل</button>' +
-      '</div></div>';
+      '</div><button class="btn sec full" style="margin-top:6px;padding:9px" data-a="edit" data-n="' + o.no + '">✏️ عدّل الأصناف أو الخصم</button></div>';
   }).join('') : '<div class="card" style="text-align:center">مفيش أوردرات مفتوحة 👌</div>';
 }
 
@@ -508,6 +565,7 @@ $('olist').addEventListener('click', async e => {
   const b = e.target.closest('button[data-a]');
   if (!b || busy) return;
   const no = Number(b.dataset.n), a = b.dataset.a;
+  if (a === 'edit') return openEdit(no);
   const d = { no, action: a, staff: store.get(K_NAME) };
   if (a === 'delivered') {
     const od = openList.find(x => x.no === no) || { balance: 0 };
@@ -547,6 +605,94 @@ $('olist').addEventListener('click', async e => {
     busy = false; b.disabled = false;
   }
 });
+
+/* ---------- تعديل أوردر ---------- */
+let E = null, edT, eKey = '';
+async function openEdit(no) {
+  if (busy) return;
+  busy = true;
+  try {
+    const d = await call('getOrderForEdit', store.get(K_PIN), no);
+    products = d.products; render();
+    E = { no, d, qty: {}, price: {}, orig: {}, name: {} };
+    d.items.forEach(x => { E.qty[x.code] = x.qty; E.orig[x.code] = x.qty; E.price[x.code] = x.price; E.name[x.code] = x.name; });
+    $('et').textContent = 'تعديل أوردر #' + no + ' · ' + d.area;
+    $('esearch').value = ''; $('edisc').value = d.discountPct || ''; $('eerr').textContent = ''; $('edmsg').textContent = ''; eKey = '';
+    renderEdit();
+    $('emodal').classList.add('show');
+  } catch (e) {
+    if (/BAD_PIN|LOCKED/.test(rawErr(e))) { store.del(K_PIN); return showLogin(errText(e)); }
+    modal('مينفعش يتعدّل', esc(errText(e)));
+  } finally { busy = false; }
+}
+function eAvail(c) { const p = products.find(x => x.code === c); return (p ? p.qty : 0) + (E.orig[c] || 0); }
+function ePrice(c) { if (c in E.price) return E.price[c]; const p = products.find(x => x.code === c); return p ? p.price : 0; }
+function eName(c) { const p = products.find(x => x.code === c); return p ? p.name : E.name[c] || c; }
+function renderEdit() {
+  const q = $('esearch').value.trim();
+  const inOrder = Object.keys(E.orig).concat(Object.keys(E.qty).filter(c => !(c in E.orig)));
+  const more = q ? products.filter(p => p.name.includes(q) && inOrder.indexOf(p.code) < 0).map(p => p.code) : [];
+  $('elist').innerHTML = inOrder.concat(more).map(c => {
+    const n = E.qty[c] || 0, av = eAvail(c);
+    return '<div class="item' + (n ? ' sel' : '') + '"><div><div class="nm">' + esc(eName(c)) + '</div><div class="sub">' + ePrice(c) + ' ج · ' +
+      (av > 0 ? 'متاح ' + av : '<span class="out">خلصان</span>') + (c in E.orig ? ' · كان ' + E.orig[c] : ' · جديد') + '</div></div>' +
+      '<div class="qty"><button class="qb" data-c="' + esc(c) + '" data-d="-1"' + (n ? '' : ' disabled') + '>-</button><span class="qn">' + n + '</span>' +
+      '<button class="qb plus" data-c="' + esc(c) + '" data-d="1"' + (n < av ? '' : ' disabled') + '>+</button></div></div>';
+  }).join('') || '<p class="sub">مفيش صنف بالاسم ده</p>';
+  eTotals();
+}
+function eItems() { return Object.keys(E.qty).filter(c => E.qty[c] > 0).map(c => ({ code: c, qty: E.qty[c] })); }
+function eTotals() {
+  const items = eItems(), pct = pctOf($('edisc'));
+  const sub = items.reduce((t, x) => t + x.qty * ePrice(x.code), 0);
+  const d = goodPct(pct) ? Math.round(sub * pct / 100) : 0, tot = sub - d + E.d.fee;
+  const back = E.d.paid > tot ? ' · <span class="out">💸 لازم يترجع ' + (E.d.paid - tot) + ' ج</span>' : '';
+  $('etot').innerHTML = (d ? '<div class="dline">' + discLabel(sub, pct, d) + '</div>' : '') + 'كان <b>' + E.d.total + ' ج</b> · بقى <b>' + tot + ' ج</b>' + back;
+  clearTimeout(edT);
+  edT = setTimeout(async () => {
+    const key = JSON.stringify(items) + '|' + pct;
+    if (key === eKey || !E) return;
+    eKey = key;
+    if (!items.length) { $('edmsg').textContent = ''; return; }
+    if (!goodPct(pct)) { $('edmsg').innerHTML = '<span class="out">نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100</span>'; return; }
+    try {
+      const r = await call('checkDiscount', store.get(K_PIN), items, pct, E.no);
+      if (key !== eKey) return;
+      $('edmsg').innerHTML = !r.ok ? '<span class="out">' + esc(r.error) + '</span>' : r.maxPct ? 'أقصى خصم مسموح ' + r.maxPct + '%' : (pct ? '' : 'مفيش خصم متاح على الأوردر ده');
+    } catch (e) { eKey = ''; }
+  }, 400);
+}
+$('elist').addEventListener('click', e => {
+  const b = e.target.closest('.qb');
+  if (!b || b.disabled || !E) return;
+  const c = b.dataset.c;
+  E.qty[c] = Math.max(0, Math.min(eAvail(c), (E.qty[c] || 0) + Number(b.dataset.d)));
+  $('eerr').textContent = '';
+  renderEdit();
+});
+$('esearch').addEventListener('input', renderEdit);
+$('edisc').addEventListener('input', () => { $('eerr').textContent = ''; eTotals(); });
+$('eback').onclick = () => { $('emodal').classList.remove('show'); E = null; };
+$('esave').onclick = async () => {
+  if (busy || !E) return;
+  const items = eItems(), pct = pctOf($('edisc'));
+  if (!items.length) return $('eerr').textContent = 'لازم صنف واحد على الأقل. لو العميلة مش عايزة حاجة، الأدمن يلغي الأوردر';
+  if (!goodPct(pct)) return $('eerr').textContent = 'نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100';
+  busy = true; $('esave').disabled = true; $('esave').textContent = 'بيتحفظ…';
+  try {
+    openList = await call('editOrder', store.get(K_PIN), { no: E.no, items, discount: pct, staff: store.get(K_NAME) });
+    const no = E.no;
+    $('emodal').classList.remove('show'); E = null;
+    renderOpen();
+    $('omsg').textContent = 'أوردر #' + no + ' اتعدّل ✏️ ووصلت رسالة للجروب';
+    call('getOrderData', store.get(K_PIN)).then(d => { products = d.products; render(); }).catch(() => {});
+  } catch (e) {
+    if (/BAD_PIN|LOCKED/.test(rawErr(e))) { $('emodal').classList.remove('show'); store.del(K_PIN); return showLogin(errText(e)); }
+    $('eerr').textContent = errText(e);
+  } finally {
+    busy = false; $('esave').disabled = false; $('esave').textContent = 'حفظ التعديل';
+  }
+};
 
 load();
 </script>

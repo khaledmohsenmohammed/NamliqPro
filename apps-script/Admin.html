@@ -71,6 +71,14 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 .qb:disabled{opacity:.3;cursor:default}
 .qn{min-width:24px;text-align:center;font-weight:700}
 .etot{background:var(--blush);border-radius:10px;padding:8px 10px;margin-top:10px;font-size:14px}
+.sec-h{display:flex;justify-content:space-between;align-items:center;margin:14px 0 4px;font-weight:700;font-size:14px}
+.cl{display:flex;gap:6px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--line)}
+.cl select,.cl input{padding:7px 8px;font-size:15px}
+.cl .c{min-width:64px;text-align:left;font-size:13px;font-weight:600}
+.x{border:none;background:none;color:var(--red);font-size:18px;cursor:pointer;padding:0 4px}
+.tot{background:var(--blush);border-radius:10px;padding:9px 11px;margin-top:12px;font-size:14px}
+.tot b{font-size:16px}
+.ibox{margin-top:8px;padding:10px;border-radius:10px;background:var(--cream);border:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -108,6 +116,9 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
       <button data-k="was"><span class="i">🗑️</span>هالك</button>
       <button data-k="cnt"><span class="i">⚖️</span>جرد</button>
       <button data-k="low"><span class="i">⚠️</span>النواقص</button>
+      <button data-k="mat"><span class="i">🥕</span>الخامات</button>
+      <button data-k="pack"><span class="i">🫙</span>التغليف</button>
+      <button data-k="cost"><span class="i">🧮</span>التكاليف</button>
     </div>
     <div class="card" id="panel"><p class="sub" style="text-align:center;margin:12px 0">اختار عملية من فوق</p></div>
   </div>
@@ -251,6 +262,27 @@ function unitOptions(sel) {
   return list.map(u => '<option' + (u === sel ? ' selected' : '') + '>' + esc(u) + '</option>').join('');
 }
 function catOptions(sel) { return cats().map(c => '<option' + (c === sel ? ' selected' : '') + '>' + esc(c) + '</option>').join(''); }
+
+/* الخامات والحسبة: نفس معادلات السيرفر (matUnitCost_ و costOf_) */
+const MAT_UNITS = ['كيلو', 'جرام', 'لتر', 'قطعة', 'كيس', 'علبة', 'برطمان', 'طبق', 'حزمة', 'استيكر'];
+const RAW = 'خامة', PACK = 'تغليف', EXP = 'مصروف';
+const r2 = n => Math.round(n * 100) / 100;
+const num = v => (v === '' || v == null ? NaN : Number(v));
+const matCost = (q, pr, dl, w) => r2((q * pr + (Number(dl) || 0)) / q / (1 - (Number(w) || 0) / 100));
+const mats = t => (D.materials || []).filter(m => m.type === t);
+const matBy = c => (D.materials || []).find(m => m.code === c);
+const costingOf = c => (D.costing || {})[c] || [];
+const usedIn = mc => Object.keys(D.costing || {}).filter(c => D.costing[c].some(l => l.mat === mc)).map(c => (byCode(c) || { name: c }).name);
+const theU = u => (String(u).indexOf('ال') === 0 ? u : 'ال' + u);
+function matUnitOptions(sel) {
+  const list = MAT_UNITS.indexOf(sel) < 0 && sel ? MAT_UNITS.concat([sel]) : MAT_UNITS;
+  return list.map(u => '<option' + (u === sel ? ' selected' : '') + '>' + esc(u) + '</option>').join('');
+}
+function lineCost(l) {
+  if (l.type === EXP) return Number(l.amount) || 0;
+  const m = matBy(l.mat);
+  return m ? (Number(l.qty) || 0) * m.ucost : 0;
+}
 function sumHtml(rs) {
   const S = D.summary || {}, s = rs || S[sumP] || S.today;
   if (!s) return '<p class="sub" style="text-align:center">مفيش بيانات. دوس تحديث</p>';
@@ -414,6 +446,111 @@ $('esave').onclick = async () => {
   } finally { busy = false; $('esave').disabled = false; }
 };
 
+// فورم خامة جديدة أو تعديلها (تحت عنوان شاشة الخامات)
+function matForm(m) {
+  const used = m ? usedIn(m.code) : [];
+  const f = $('mf');
+  f.innerHTML = '<div class="ibox"><p class="title">' + (m ? 'تعديل: ' + esc(m.name) : 'خامة جديدة') + '</p>' +
+    '<div class="two"><div><label>الاسم</label><input id="mn" value="' + esc(m ? m.name : '') + '" placeholder="جزر"></div>' +
+    '<div><label>الوحدة</label><select id="mu"' + (used.length ? ' disabled' : '') + '>' + matUnitOptions(m ? m.unit : 'كيلو') + '</select></div></div>' +
+    '<div class="two"><div><label>الكمية اللي اشتريتها</label><input id="mq" type="number" inputmode="decimal" step="any" value="' + (m ? m.qty : '') + '"></div>' +
+    '<div><label>سعر الوحدة</label><input id="mp" type="number" inputmode="decimal" step="any" value="' + (m ? m.price : '') + '"></div></div>' +
+    '<div class="two"><div><label>التوصيل (للكمية كلها)</label><input id="md" type="number" inputmode="decimal" step="any" value="' + (m ? m.delivery || '' : '') + '" placeholder="0"></div>' +
+    '<div><label>التلف % (اختياري)</label><input id="mw" type="number" inputmode="decimal" step="any" value="' + (m ? m.waste || '' : '') + '" placeholder="0"></div></div>' +
+    '<div class="hint h-info" id="mh"></div>' +
+    (used.length ? '<p class="sub">الوحدة ما تتغيرش لأنها داخلة في: ' + used.map(esc).join('، ') + '</p>' : '') +
+    '<div class="two"><div><button class="btn pri full" id="msv">حفظ</button></div><div><button class="btn sec full" id="mbk">رجوع</button></div>' +
+    (m ? '<div><button class="btn sec full" id="mdel" style="color:var(--red)">حذف</button></div>' : '') + '</div></div>';
+  const vals = () => ({ name: $('mn').value.trim(), type: RAW, unit: $('mu').value, qty: num($('mq').value), price: num($('mp').value), delivery: num($('md').value) || 0, waste: num($('mw').value) || 0 });
+  const chk = () => {
+    const d = vals();
+    if (!(d.qty > 0) || !(d.price >= 0) || d.waste >= 100) return hint($('mh'), 'h-info', 'اكتب الكمية والسعر علشان تطلع تكلفة ' + esc(theU(d.unit)) + ' واصل');
+    const u = matCost(d.qty, d.price, d.delivery, d.waste);
+    hint($('mh'), m && u !== m.ucost && used.length ? 'h-warn' : 'h-info', esc(theU(d.unit)) + ' واصل لحد عندك: <b>' + u + ' ج</b>' + (m && u !== m.ucost ? ' (كان ' + m.ucost + ')' : '') +
+      (m && u !== m.ucost && used.length ? '<br>هتغير تكلفة: ' + used.map(esc).join('، ') + '. سعر البيع مش هيتغير.' : ''));
+  };
+  ['mq', 'mp', 'md', 'mw', 'mu'].forEach(id => { $(id).oninput = $(id).onchange = chk; });
+  chk();
+  f.scrollIntoView({ block: 'nearest' });
+  $('mbk').onclick = () => { f.innerHTML = ''; };
+  $('msv').onclick = async () => {
+    const d = vals();
+    if (m) d.code = m.code;
+    if (!d.name) return toast('اكتب اسم الخامة', false);
+    if (!(d.qty > 0)) return toast('اكتب الكمية', false);
+    if (!(d.price >= 0)) return toast('اكتب السعر', false);
+    if (await run('saveMaterial', [d], 'اتحفظت ' + d.name)) V.mat();
+  };
+  if (m) $('mdel').onclick = async () => {
+    if (!confirm('تمسح ' + m.name + '؟')) return;
+    if (await run('deleteMaterial', [m.code], 'اتمسحت ' + m.name)) V.mat();
+  };
+}
+
+// فورم التغليف: new جديد · buy شروة · count جرد · edit تعديل وحذف
+function packForm(kind, m) {
+  const f = $('mf');
+  const t = { new: 'تغليف جديد', buy: 'شروة: ' + (m ? m.name : ''), count: 'جرد: ' + (m ? m.name : ''), edit: 'تعديل: ' + (m ? m.name : '') }[kind];
+  const used = m ? usedIn(m.code) : [];
+  const buyFields = '<div class="two"><div><label>الكمية</label><input id="mq" type="number" inputmode="decimal" step="any"></div>' +
+    '<div><label>سعر الواحدة</label><input id="mp" type="number" inputmode="decimal" step="any"></div>' +
+    '<div><label>التوصيل</label><input id="md" type="number" inputmode="decimal" step="any" placeholder="0"></div></div>';
+  const nameFields = '<div class="two"><div><label>الاسم</label><input id="mn" value="' + esc(m ? m.name : '') + '" placeholder="برطمان نص كيلو"></div>' +
+    '<div><label>الوحدة</label><select id="mu"' + (used.length ? ' disabled' : '') + '>' + matUnitOptions(m ? m.unit : 'قطعة') + '</select></div>' +
+    '<div><label>حد التنبيه</label><input id="mmi" type="number" inputmode="decimal" value="' + (m ? m.min : 20) + '"></div></div>';
+  f.innerHTML = '<div class="ibox"><p class="title">' + esc(t) + '</p>' +
+    (kind === 'new' ? nameFields + buyFields : kind === 'buy' ? buyFields : kind === 'edit' ? nameFields : '<label>العدد الموجود فعلًا</label><input id="mc" type="number" inputmode="decimal" step="any">') +
+    '<div class="hint h-info hide" id="mh"></div>' +
+    (kind === 'edit' && used.length ? '<p class="sub">داخل في: ' + used.map(esc).join('، ') + '</p>' : '') +
+    '<div class="two"><div><button class="btn pri full" id="msv">حفظ</button></div><div><button class="btn sec full" id="mbk">رجوع</button></div>' +
+    (kind === 'edit' ? '<div><button class="btn sec full" id="mdel" style="color:var(--red)">حذف</button></div>' : '') + '</div></div>';
+  const chk = () => {
+    if (kind === 'count') {
+      const a = num($('mc').value);
+      if (isNaN(a)) return $('mh').classList.add('hide');
+      const df = r2(a - m.stock);
+      return hint($('mh'), df === 0 ? 'h-ok' : 'h-warn', 'المسجل: ' + m.stock + ' · الفعلي: ' + a + ' · الفرق: <b>' + (df > 0 ? '+' : '') + df + '</b>');
+    }
+    if (kind === 'edit') return;
+    const q = num($('mq').value), pr = num($('mp').value);
+    if (!(q > 0) || !(pr >= 0)) return $('mh').classList.add('hide');
+    const u = matCost(q, pr, num($('md').value) || 0, 0);
+    hint($('mh'), 'h-info', 'الواحدة واصلة: <b>' + u + ' ج</b>' + (m ? (u !== m.ucost ? ' (كانت ' + m.ucost + ')' : '') + ' · الرصيد هيبقى ' + r2(m.stock + q) : '') +
+      (m && u !== m.ucost && used.length ? '<br>هتغير تكلفة: ' + used.map(esc).join('، ') : ''));
+  };
+  f.querySelectorAll('input').forEach(i => { i.oninput = chk; });
+  f.scrollIntoView({ block: 'nearest' });
+  $('mbk').onclick = () => { f.innerHTML = ''; };
+  $('msv').onclick = async () => {
+    if (kind === 'count') {
+      const a = num($('mc').value);
+      if (!(a >= 0)) return toast('اكتب العدد الموجود فعلًا', false);
+      if (await run('countPackaging', [{ code: m.code, actual: a }], 'اتسجل جرد ' + m.name)) V.pack();
+      return;
+    }
+    if (kind === 'buy') {
+      const d = { code: m.code, qty: num($('mq').value), price: num($('mp').value), delivery: num($('md').value) || 0 };
+      if (!(d.qty > 0)) return toast('اكتب الكمية', false);
+      if (!(d.price >= 0)) return toast('اكتب السعر', false);
+      if (await run('buyPackaging', [d], 'اتسجلت شروة ' + d.qty + ' ' + m.unit + ' ' + m.name)) V.pack();
+      return;
+    }
+    const d = { name: $('mn').value.trim(), type: PACK, unit: $('mu').value, min: num($('mmi').value) || 0 };
+    if (!d.name) return toast('اكتب الاسم', false);
+    if (kind === 'edit') d.code = m.code;
+    else {
+      Object.assign(d, { qty: num($('mq').value), price: num($('mp').value), delivery: num($('md').value) || 0 });
+      if (!(d.qty > 0)) return toast('اكتب الكمية', false);
+      if (!(d.price >= 0)) return toast('اكتب السعر', false);
+    }
+    if (await run('saveMaterial', [d], 'اتحفظ ' + d.name)) V.pack();
+  };
+  if (kind === 'edit') $('mdel').onclick = async () => {
+    if (!confirm('تمسح ' + m.name + '؟' + (m.stock ? ' الرصيد (' + m.stock + ') هيتسجل في حركات التغليف.' : ''))) return;
+    if (await run('deleteMaterial', [m.code], 'اتمسح ' + m.name)) V.pack();
+  };
+}
+
 function hint(el, cls, html) { el.className = 'hint ' + cls; el.innerHTML = html; el.classList.remove('hide'); }
 
 function open(k) {
@@ -510,10 +647,19 @@ const V = {
       '<label>تاريخ الصلاحية (اختياري)</label><input id="rd" type="date">' +
       '<div id="rh" class="hide"></div>' +
       '<button class="btn pri full" id="sv">حفظ الاستلام</button>';
-    const fill = () => { $('rk').value = byCode($('rs').value).cost; chk(); };
+    const fill = () => {
+      const p = byCode($('rs').value), has = costingOf(p.code).length;
+      $('rk').value = p.cost; $('rk').readOnly = !!has; $('rk').style.background = has ? 'var(--cream)' : '';
+      chk();
+    };
     const chk = () => {
-      const p = byCode($('rs').value), k = Number($('rk').value);
+      const p = byCode($('rs').value), k = Number($('rk').value), q = Number($('rq').value);
       $('rh').classList.add('hide');
+      const lines = costingOf(p.code);
+      if (lines.length) {
+        const packs = lines.filter(l => l.type === PACK).map(l => { const m = matBy(l.mat); return m ? [m, r2(l.qty * (q || 0))] : null; }).filter(Boolean);
+        return hint($('rh'), 'h-info', 'سعر الشرا من الحسبة: <b>' + p.cost + ' ج</b>' + (q > 0 && packs.length ? '<br>🫙 هيتخصم: ' + packs.map(([m, n]) => n + ' ' + esc(m.unit) + ' ' + esc(m.name) + ' (فاضل ' + r2(m.stock - n) + ')' + (m.stock - n < 0 ? ' ⚠️' : '')).join('، ') : ''));
+      }
       if (!(k > 0) || k === p.cost) return;
       const s = sug(k, p.margin);
       if (s === p.price) return;
@@ -521,7 +667,7 @@ const V = {
         '<label style="display:flex;gap:8px;align-items:center;margin:8px 0 0;color:inherit"><input type="checkbox" id="rc" checked style="width:auto">عدّل سعر البيع إلى</label>' +
         '<input id="rnp" type="number" value="' + s + '" style="margin-top:6px">');
     };
-    $('rs').onchange = fill; $('rk').oninput = chk; fill();
+    $('rs').onchange = fill; $('rk').oninput = chk; $('rq').oninput = chk; fill();
     $('sv').onclick = async () => {
       const p = byCode($('rs').value), qty = Number($('rq').value), cost = Number($('rk').value);
       if (!(qty > 0)) return toast('اكتب الكمية', false);
@@ -537,7 +683,7 @@ const V = {
     const list = D.products.filter(p => p.on);
     if (!list.length) { P().innerHTML = '<p class="sub">مفيش أصناف شغالة.</p>'; return; }
     P().innerHTML = '<p class="title">الأسعار</p><p class="sub" style="margin:0 0 6px">عدّل اللي عايزه ودوس حفظ مرة واحدة.</p>' +
-      list.map(p => '<div class="row"><div>' + esc(p.name) + '<div class="sub">' + (p.cost > 0 ? 'شرا ' + p.cost + ' · المقترح ' + sug(p.cost, p.margin) : 'سعر الشرا مش متسجل') + '</div></div>' +
+      list.map(p => '<div class="row"><div>' + esc(p.name) + '<div class="sub">' + (p.cost > 0 ? (costingOf(p.code).length ? '🧮 تكلفة ' : 'شرا ') + p.cost + ' · المقترح ' + sug(p.cost, p.margin) : 'سعر الشرا مش متسجل') + '</div></div>' +
         '<input type="number" inputmode="decimal" data-c="' + esc(p.code) + '" value="' + p.price + '" style="width:90px"></div>').join('') +
       '<button class="btn pri full" id="sv">حفظ الأسعار</button>';
     $('sv').onclick = async () => {
@@ -551,34 +697,8 @@ const V = {
     };
   },
 
-  /* ---------------- صنف جديد ---------------- */
-  add() {
-    const c0 = cats()[0];
-    P().innerHTML = '<p class="title">صنف جديد</p>' +
-      '<label>اسم الصنف</label><input id="an" placeholder="بامية مقمعة">' +
-      '<div class="two"><div><label>الفئة</label><select id="ac">' + catOptions(c0) + '</select></div>' +
-      '<div><label>الوحدة</label><select id="au">' + unitOptions('كيلو') + '</select></div></div>' +
-      '<div class="two"><div><label>سعر الشرا</label><input id="ak" type="number" inputmode="decimal"></div>' +
-      '<div><label>نسبة الربح %</label><input id="am" type="number" inputmode="decimal" value="' + D.margins[c0] + '"></div></div>' +
-      '<div class="hint h-info">السعر المقترح: <b id="as">0</b> ج</div>' +
-      '<div class="two"><div><label>سعر البيع</label><input id="ap" type="number" inputmode="decimal"></div>' +
-      '<div><label>حد التنبيه</label><input id="ami" type="number" inputmode="decimal" value="5"></div></div>' +
-      '<p class="sub">الصنف هيبدأ بكمية 0. بعد الحفظ سجّل استلام عشان تزوّد الكمية.</p>' +
-      '<button class="btn pri full" id="sv">حفظ الصنف</button>';
-    let touched = false;
-    const up = () => { const s = sug(Number($('ak').value) || 0, Number($('am').value) || 0); $('as').textContent = s; if (!touched) $('ap').value = s || ''; };
-    $('ac').onchange = () => { $('am').value = D.margins[$('ac').value]; up(); };
-    $('ak').oninput = up; $('am').oninput = up;
-    $('ap').oninput = () => { touched = true; };
-    $('sv').onclick = async () => {
-      const d = { name: $('an').value.trim(), cat: $('ac').value, unit: $('au').value, cost: Number($('ak').value),
-        margin: Number($('am').value), price: Number($('ap').value), min: Number($('ami').value) };
-      if (!d.name) return toast('اكتب اسم الصنف', false);
-      if (!(d.cost > 0)) return toast('اكتب سعر الشرا', false);
-      if (!(d.price > 0)) return toast('اكتب سعر البيع', false);
-      if (await run('addProduct', [d], 'اتضاف ' + d.name + '. سجّل استلام عشان تزود الكمية')) V.add();
-    };
-  },
+  /* ---------------- صنف جديد (بالحسبة) ---------------- */
+  add() { V.calc(null); },
 
   /* ---------------- الأصناف: إيقاف وتعديل ---------------- */
   items() {
@@ -586,13 +706,14 @@ const V = {
     P().innerHTML = '<p class="title">الأصناف</p>' + D.products.map(p =>
       '<div class="row"><div>' + esc(p.name) + ' <span class="pill' + (p.on ? '' : ' off') + '">' + (p.on ? 'ظاهر' : 'متوقف') + '</span>' +
       '<div class="sub">' + esc(p.cat) + ' · ' + p.qty + ' ' + esc(p.unit) + ' · الحد ' + p.min + ' · ربح ' + p.margin + '%</div></div>' +
-      '<div style="display:flex;gap:6px"><button class="btn sec sm" data-e="' + esc(p.code) + '">تعديل</button>' +
+      '<div style="display:flex;gap:6px"><button class="btn sec sm" data-cc="' + esc(p.code) + '">🧮</button><button class="btn sec sm" data-e="' + esc(p.code) + '">تعديل</button>' +
       '<button class="btn sec sm" data-t="' + esc(p.code) + '">' + (p.on ? 'إيقاف' : 'تشغيل') + '</button></div></div>').join('');
     P().querySelectorAll('[data-t]').forEach(b => b.onclick = async () => {
       const p = byCode(b.dataset.t);
       if (await run('toggleProduct', [p.code], p.name + (p.on ? ' اتوقف واختفى من صفحة الأوردر' : ' رجع يظهر في صفحة الأوردر'))) V.items();
     });
     P().querySelectorAll('[data-e]').forEach(b => b.onclick = () => V.edit(b.dataset.e));
+    P().querySelectorAll('[data-cc]').forEach(b => b.onclick = () => V.calc(b.dataset.cc));
   },
   edit(code) {
     const p = byCode(code);
@@ -602,7 +723,8 @@ const V = {
       '<div><label>الوحدة</label><select id="eu">' + unitOptions(p.unit) + '</select></div></div>' +
       '<div class="two"><div><label>نسبة الربح %</label><input id="em" type="number" value="' + p.margin + '"></div>' +
       '<div><label>حد التنبيه</label><input id="emi" type="number" value="' + p.min + '"></div></div>' +
-      '<label>سعر الشرا</label><input id="ek" type="number" inputmode="decimal" value="' + (p.cost || '') + '" placeholder="مش متسجل">' +
+      (costingOf(code).length ? '<label>سعر الشرا</label><input id="ek" type="number" value="' + p.cost + '" readonly style="background:var(--cream)"><p class="sub">من الحسبة. بيتعدل من 🧮 التكاليف.</p>'
+        : '<label>سعر الشرا</label><input id="ek" type="number" inputmode="decimal" value="' + (p.cost || '') + '" placeholder="مش متسجل">') +
       '<p class="sub">سعر البيع بيتعدل من شاشة الأسعار، والكمية من الاستلام أو الجرد.</p>' +
       '<div class="two"><div><button class="btn sec full" id="back">رجوع</button></div><div><button class="btn pri full" id="sv">حفظ</button></div></div>';
     $('back').onclick = () => V.items();
@@ -657,6 +779,121 @@ const V = {
       const f = Math.round((Number(v) - p.qty) * 100) / 100;
       if (await run('recordCount', [{ code: p.code, actual: Number(v) }], f === 0 ? 'الجرد مظبوط ✅' : 'اتسجل فرق جرد ' + f + ' ' + p.unit)) V.cnt();
     };
+  },
+
+  /* ---------------- الخامات ---------------- */
+  mat() {
+    const list = mats(RAW);
+    P().innerHTML = '<p class="title">الخامات</p><p class="sub" style="margin:0 0 6px">سعر الخامة واصلة لحد عندك بالتوصيل والتلف. لما تشتري بسعر جديد عدّلها، وتكلفة الأصناف اللي فيها تتحدث لوحدها.</p>' +
+      '<div id="mf"></div>' +
+      (list.length ? list.map(m => { const u = usedIn(m.code);
+        return '<div class="row"><div>' + esc(m.name) + '<div class="sub">' + esc(theU(m.unit)) + ' واصل <b>' + m.ucost + ' ج</b> · آخر شروة ' + m.qty + ' × ' + m.price + (m.delivery ? ' + توصيل ' + m.delivery : '') + (m.waste ? ' · تلف ' + m.waste + '%' : '') +
+          (u.length ? ' · في ' + u.length + ' صنف' : '') + '</div></div><button class="btn sec sm" data-me="' + esc(m.code) + '">تعديل</button></div>'; }).join('')
+        : '<p class="sub">لسه مفيش خامات.</p>') +
+      '<button class="btn sec" id="nw" style="width:100%;margin-top:12px">➕ خامة جديدة</button>';
+    $('nw').onclick = () => matForm(null);
+    P().querySelectorAll('[data-me]').forEach(b => b.onclick = () => matForm(matBy(b.dataset.me)));
+  },
+
+  /* ---------------- التغليف ---------------- */
+  pack() {
+    const list = mats(PACK);
+    P().innerHTML = '<p class="title">التغليف</p><p class="sub" style="margin:0 0 6px">بيتخصم لوحده لما تسجل استلام لصنف ليه حسبة.</p>' +
+      '<div id="mf"></div>' +
+      (list.length ? list.map(m => { const low = m.stock <= m.min;
+        return '<div class="row"><div>' + esc(m.name) + ' <span class="pill' + (low ? ' low' : '') + '">' + (m.stock < 0 ? 'بالسالب ' : '') + m.stock + ' ' + esc(m.unit) + '</span>' +
+          '<div class="sub">الحد ' + m.min + ' · ' + esc(theU(m.unit)) + ' ' + m.ucost + ' ج</div></div>' +
+          '<div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end"><button class="btn pri sm" data-pb="' + esc(m.code) + '">شروة</button><button class="btn sec sm" data-pc="' + esc(m.code) + '">جرد</button><button class="btn sec sm" data-pe="' + esc(m.code) + '">تعديل</button></div></div>'; }).join('')
+        : '<p class="sub">لسه مفيش تغليف.</p>') +
+      '<button class="btn sec" id="nw" style="width:100%;margin-top:12px">➕ تغليف جديد</button>';
+    $('nw').onclick = () => packForm('new');
+    P().querySelectorAll('[data-pb]').forEach(b => b.onclick = () => packForm('buy', matBy(b.dataset.pb)));
+    P().querySelectorAll('[data-pc]').forEach(b => b.onclick = () => packForm('count', matBy(b.dataset.pc)));
+    P().querySelectorAll('[data-pe]').forEach(b => b.onclick = () => packForm('edit', matBy(b.dataset.pe)));
+  },
+
+  /* ---------------- التكاليف ---------------- */
+  cost() {
+    P().innerHTML = '<p class="title">التكاليف</p><p class="sub" style="margin:0 0 6px">افتح أي صنف علشان تحسب تكلفته من الخامات والمصاريف والتغليف.</p>' +
+      '<button class="btn sec" id="nw" style="width:100%;margin-bottom:6px">➕ صنف جديد بحسبة</button>' +
+      D.products.map(p => { const has = costingOf(p.code).length;
+        return '<div class="row"><div>' + esc(p.name) + (has ? ' <span class="pill" style="background:var(--okbg);color:var(--okfg)">🧮 ليه حسبة</span>' : '') + (p.on ? '' : ' <span class="pill off">متوقف</span>') +
+          '<div class="sub">' + (p.cost > 0 ? 'تكلفة ' + p.cost + ' ج · بيع ' + p.price + ' ج · ربح ' + r2(p.price - p.cost) + ' ج' : 'سعر الشرا مش متسجل · بيع ' + p.price + ' ج') + '</div></div>' +
+          '<button class="btn sec sm" data-cc="' + esc(p.code) + '">🧮 افتح</button></div>'; }).join('');
+    $('nw').onclick = () => V.calc(null);
+    P().querySelectorAll('[data-cc]').forEach(b => b.onclick = () => V.calc(b.dataset.cc));
+  },
+
+  // حسبة صنف موجود (code) أو صنف جديد (null)
+  calc(code) {
+    const p = code ? byCode(code) : null, isNew = !p;
+    const C = { lines: costingOf(code).map(l => ({ type: l.type, mat: l.mat, name: l.name, qty: l.qty, amount: l.type === EXP ? l.amount : '' })) };
+    let touched = !isNew;
+    const c0 = cats()[0];
+    P().innerHTML = '<p class="title">' + (isNew ? 'صنف جديد' : '🧮 حسبة: ' + esc(p.name)) + '</p>' +
+      (isNew ? '<label>اسم الصنف</label><input id="cn" placeholder="مخلل جزر نص كيلو">' +
+        '<div class="two"><div><label>الفئة</label><select id="cc">' + catOptions(c0) + '</select></div>' +
+        '<div><label>وحدة البيع</label><select id="cu">' + unitOptions('برطمان') + '</select></div>' +
+        '<div><label>حد التنبيه</label><input id="cmi" type="number" inputmode="decimal" value="5"></div></div>'
+        : '<p class="sub" style="margin:0">كل الكميات للوحدة الواحدة اللي بتتباع (' + esc(p.unit) + ').</p>') +
+      '<div class="sec-h"><span>الخامات</span><button class="btn sec sm" data-add="' + RAW + '">➕ خامة</button></div><div id="L' + RAW + '"></div>' +
+      '<div class="sec-h"><span>مصاريف التجهيز</span><button class="btn sec sm" data-add="' + EXP + '">➕ مصروف</button></div><div id="L' + EXP + '"></div>' +
+      '<div class="sec-h"><span>التغليف</span><button class="btn sec sm" data-add="' + PACK + '">➕ تغليف</button></div><div id="L' + PACK + '"></div>' +
+      '<div id="cman" class="hide"><label>سعر الشرا (من غير حسبة)</label><input id="ck" type="number" inputmode="decimal"></div>' +
+      '<div class="tot" id="ctot"></div>' +
+      '<div class="two"><div><label>نسبة الربح %</label><input id="cm" type="number" inputmode="decimal" value="' + (isNew ? D.margins[c0] : p.margin) + '"></div>' +
+      '<div><label>سعر البيع</label><input id="cp" type="number" inputmode="decimal" value="' + (isNew ? '' : p.price) + '"></div></div>' +
+      '<div class="hint h-info" id="csug"></div>' +
+      '<div class="two"><div><button class="btn sec full" id="back">رجوع</button></div><div><button class="btn pri full" id="sv">حفظ</button></div></div>';
+
+    const cost = () => (C.lines.length ? r2(C.lines.reduce((t, l) => t + lineCost(l), 0)) : (isNew ? num($('ck').value) || 0 : p.cost));
+    const paint = () => {
+      [RAW, EXP, PACK].forEach(t => {
+        const box = $('L' + t), list = C.lines.map((l, i) => [l, i]).filter(x => x[0].type === t);
+        box.innerHTML = list.length ? list.map(([l, i]) => t === EXP
+          ? '<div class="cl"><input data-i="' + i + '" data-f="name" placeholder="توابل، عمالة، كهربا" value="' + esc(l.name || '') + '" style="flex:2">' +
+            '<input data-i="' + i + '" data-f="amount" type="number" inputmode="decimal" placeholder="ج" value="' + esc(l.amount) + '" style="flex:1"><span class="c" data-c="' + i + '"></span><button class="x" data-x="' + i + '">✖</button></div>'
+          : '<div class="cl"><select data-i="' + i + '" data-f="mat" style="flex:2">' + mats(t).map(m => '<option value="' + esc(m.code) + '"' + (m.code === l.mat ? ' selected' : '') + '>' + esc(m.name) + ' (' + m.ucost + ' ج/' + esc(m.unit) + ')</option>').join('') + '</select>' +
+            '<input data-i="' + i + '" data-f="qty" type="number" inputmode="decimal" step="any" placeholder="كمية" value="' + esc(l.qty) + '" style="flex:1"><span class="c" data-c="' + i + '"></span><button class="x" data-x="' + i + '">✖</button></div>').join('')
+          : '<p class="sub" style="margin:4px 0">مفيش</p>';
+      });
+      P().querySelectorAll('[data-i]').forEach(el => { el.oninput = el.onchange = () => { C.lines[el.dataset.i][el.dataset.f] = el.value; totals(); }; });
+      P().querySelectorAll('[data-x]').forEach(b => b.onclick = () => { C.lines.splice(Number(b.dataset.x), 1); paint(); });
+      $('cman').classList.toggle('hide', !(isNew && !C.lines.length));
+      totals();
+    };
+    const totals = () => {
+      C.lines.forEach((l, i) => { const el = P().querySelector('[data-c="' + i + '"]'); if (el) el.textContent = r2(lineCost(l)) + ' ج'; });
+      const k = cost(), m = num($('cm').value) || 0, sg = k > 0 ? sug(k, m) : 0;
+      if (!touched) $('cp').value = sg || '';
+      const pr = num($('cp').value) || 0;
+      $('ctot').innerHTML = C.lines.length ? 'تكلفة ' + (isNew ? 'الوحدة' : esc(p.unit)) + ': <b>' + k + ' ج</b>'
+        : (isNew ? 'ضيف خامة، أو اكتب سعر الشرا لو الصنف بيتشرى جاهز.' : 'من غير سطور: لو حفظت، الحسبة هتتشال وسعر الشرا يفضل <b>' + p.cost + ' ج</b>.');
+      $('csug').innerHTML = (sg ? 'السعر المقترح: <b>' + sg + ' ج</b>' + (touched && pr !== sg ? ' <a href="#" id="usesg">استخدم المقترح</a>' : '') : 'السعر المقترح هيظهر لما التكلفة تتحسب') +
+        (pr > 0 && k > 0 ? '<br>ربحك في ' + (isNew ? 'الوحدة' : esc(p.unit)) + ': <b style="color:' + (pr >= k ? 'var(--okfg)' : 'var(--red)') + '">' + r2(pr - k) + ' ج (' + Math.round((pr - k) / k * 100) + '%)</b>' : '');
+      const u = $('usesg'); if (u) u.onclick = e => { e.preventDefault(); $('cp').value = sg; totals(); };
+    };
+    P().querySelectorAll('[data-add]').forEach(b => b.onclick = () => {
+      const t = b.dataset.add;
+      if (t !== EXP && !mats(t).length) return toast(t === RAW ? 'سجّل خامة الأول من شاشة الخامات' : 'سجّل تغليف الأول من شاشة التغليف', false);
+      C.lines.push(t === EXP ? { type: t, name: '', amount: '' } : { type: t, mat: mats(t)[0].code, qty: t === PACK ? 1 : '' });
+      paint();
+    });
+    $('cm').oninput = totals;
+    $('cp').oninput = () => { touched = true; totals(); };
+    if (isNew) { $('ck').oninput = totals; $('cc').onchange = () => { $('cm').value = D.margins[$('cc').value]; totals(); }; }
+    $('back').onclick = () => V.cost();
+    $('sv').onclick = async () => {
+      const d = { margin: num($('cm').value), price: num($('cp').value), lines: C.lines.map(l => (l.type === EXP ? { type: EXP, name: l.name, amount: num(l.amount) } : { type: l.type, mat: l.mat, qty: num(l.qty) })) };
+      if (isNew) {
+        d.new = { name: $('cn').value.trim(), cat: $('cc').value, unit: $('cu').value, min: num($('cmi').value) };
+        if (!d.new.name) return toast('اكتب اسم الصنف', false);
+        if (!C.lines.length) d.cost = num($('ck').value);
+      } else d.code = p.code;
+      if (!(d.price > 0)) return toast('اكتب سعر البيع', false);
+      if (await run('saveCosting', [d], isNew ? 'اتضاف ' + d.new.name + '. سجّل استلام عشان تزود الكمية' : 'اتحفظت حسبة ' + p.name)) V.cost();
+    };
+    paint();
   },
 
   /* ---------------- النواقص ---------------- */

@@ -64,6 +64,15 @@ const INSTAPAY_WORDS = ['انستا', 'instapay', 'insta pay', 'insta', 'لين�
 const ADMIN_URL = 'https://script.google.com/macros/s/AKfycbxNiIOv2ApV3YG7YT5wha9UC_-JJdC-pkwpsLxPOqWR_w_75rlBEPvditAXq-um8BjN/exec?page=admin';
 const PAY = { NONE: 'لسه', PART: 'عربون', FULL: 'مدفوع' };
 
+// الخامات وحسبة التكلفة ومخزون التغليف (الشيتات دي بتتعمل لوحدها أول ما تتحتاج)
+const SH_MATS = 'الخامات', SH_COSTING = 'التكاليف', SH_PKMOVES = 'حركات التغليف';
+const MAT_HEADERS = ['الكود', 'الاسم', 'النوع', 'الوحدة', 'الكمية', 'سعر الوحدة', 'التوصيل', 'التلف %', 'تكلفة الوحدة واصلة', 'الرصيد', 'حد التنبيه', 'آخر تحديث'];
+const MTC = { CODE: 1, NAME: 2, TYPE: 3, UNIT: 4, QTY: 5, PRICE: 6, DELIV: 7, WASTE: 8, UCOST: 9, STOCK: 10, MIN: 11, UPDATED: 12 };
+const COST_HEADERS = ['كود الصنف', 'الصنف', 'النوع', 'كود الخامة', 'الاسم', 'الكمية', 'الوحدة', 'التكلفة'];
+const PKM_HEADERS = ['التاريخ', 'الكود', 'الاسم', 'النوع', 'الكمية', 'سعر الوحدة', 'الرصيد بعد', 'المرجع'];
+const MAT_TYPE = { RAW: 'خامة', PACK: 'تغليف' };
+const LINE_TYPE = { RAW: 'خامة', EXP: 'مصروف', PACK: 'تغليف' };
+
 const DEFAULT_MARGINS = [['العلب', 30], ['أكياس الخضار', 30], ['الأطباق', 30], ['منوعات', 30]];
 
 // بيانات تجريبية: الاسم، الفئة، الوحدة، سعر الشرا، الكمية، حد التنبيه
@@ -854,13 +863,16 @@ function addProduct(pin, d) {
 function receiveStock(pin, d) {
   checkAdmin_(pin);
   d = d || {};
-  const qty = Number(d.qty), cost = Number(d.cost);
+  const qty = Number(d.qty);
+  let cost = Number(d.cost);
   if (!(qty > 0) || qty > 100000) throw new Error('اكتب الكمية');
-  if (!(cost > 0)) throw new Error('اكتب سعر الشرا');
   const expiry = parseDate_(d.expiry);
   const msg = [];
   withLock_(() => {
     const p = findProduct_(d.code);
+    const lines = readCosting_()[p.code] || [];
+    if (lines.length) cost = p.cost; // الصنف ليه حسبة: سعر الشرا من الحسبة
+    if (!(cost > 0)) throw new Error('اكتب سعر الشرا');
     setQty_(p, p.qty + qty);
     if (cost !== p.cost) {
       sh_(SH.PRODUCTS).getRange(p.row, PC.COST).setValue(cost);
@@ -873,6 +885,7 @@ function receiveStock(pin, d) {
       changePrice_(p, np, 'استلام بسعر شرا جديد');
       msg.push('🏷️ سعر البيع بقى ' + np + ' ج');
     }
+    if (lines.length) msg.push(...usePackaging_(p, qty, lines));
   });
   sendTelegram_(msg.join('\n'));
   return adminData_();
@@ -909,7 +922,7 @@ function updateProduct(pin, d) {
     s.getRange(p.row, PC.NAME, 1, 3).setValues([[safe_(name), d.cat, safe_(clean_(d.unit, 20) || p.unit)]]);
     if (Number(d.margin) >= 0) s.getRange(p.row, PC.MARGIN).setValue(Number(d.margin));
     if (Number(d.min) >= 0) s.getRange(p.row, PC.MIN).setValue(Number(d.min));
-    if (Number(d.cost) > 0) s.getRange(p.row, PC.COST).setValue(Number(d.cost));
+    if (Number(d.cost) > 0 && !(readCosting_()[p.code] || []).length) s.getRange(p.row, PC.COST).setValue(Number(d.cost));
     s.getRange(p.row, PC.UPDATED).setValue(new Date());
   });
   return adminData_();
@@ -1535,6 +1548,8 @@ function adminData_() {
   return {
     products: products.map(p => ({ code: p.code, name: p.name, cat: p.cat, unit: p.unit, cost: p.cost, margin: p.margin, price: p.price, qty: p.qty, min: p.min, on: p.on })),
     margins: getMargins_(),
+    materials: readMaterials_().map(m => ({ code: m.code, name: m.name, type: m.type, unit: m.unit, qty: m.qty, price: m.price, delivery: m.delivery, waste: m.waste, ucost: m.ucost, stock: m.stock, min: m.min })),
+    costing: readCosting_(),
     statuses: Object.values(STATUS),
     stats: { todayCount, todaySales, low: products.filter(p => p.on && p.qty <= p.min).length },
     orders: orders.slice(0, 60),
@@ -1543,6 +1558,315 @@ function adminData_() {
     summary: summary_(all),
     history: log.filter(x => dayKey_(x.date) >= weekAgo).reverse().slice(0, 200).map(logView_)
   };
+}
+
+/* ===================== الخامات وحسبة التكلفة والتغليف ===================== */
+
+function ensureSheet_(name, headers) {
+  const ss = SpreadsheetApp.getActive();
+  let s = ss.getSheetByName(name);
+  if (!s) {
+    s = ss.insertSheet(name);
+    s.setRightToLeft(true);
+    s.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#F7E1DE').setFontColor('#4A2335');
+    s.setFrozenRows(1);
+    s.getRange('A:A').setNumberFormat('@');
+  }
+  return s;
+}
+
+// تكلفة الوحدة واصلة: (الكمية × السعر + التوصيل) ÷ الكمية، وبعدين ÷ (1 − التلف)
+function matUnitCost_(qty, price, delivery, waste) {
+  return round2_((qty * price + (Number(delivery) || 0)) / qty / (1 - (Number(waste) || 0) / 100));
+}
+
+function readMaterials_() {
+  const s = SpreadsheetApp.getActive().getSheetByName(SH_MATS);
+  if (!s) return [];
+  const n = s.getLastRow() - 1;
+  if (n < 1) return [];
+  return s.getRange(2, 1, n, MAT_HEADERS.length).getValues().map((r, i) => ({
+    row: i + 2,
+    code: String(r[0]).trim(),
+    name: String(r[1]),
+    type: String(r[2]),
+    unit: String(r[3]),
+    qty: Number(r[4]) || 0,
+    price: Number(r[5]) || 0,
+    delivery: Number(r[6]) || 0,
+    waste: Number(r[7]) || 0,
+    ucost: Number(r[8]) || 0,
+    stock: Number(r[9]) || 0,
+    min: Number(r[10]) || 0
+  })).filter(m => m.code);
+}
+
+// {كود الصنف: [{type, mat, name, qty, unit, amount}]}. amount = تكلفة السطر وقت آخر حساب، وللمصروف هو المبلغ
+function readCosting_() {
+  const s = SpreadsheetApp.getActive().getSheetByName(SH_COSTING);
+  const out = {};
+  if (!s) return out;
+  const n = s.getLastRow() - 1;
+  if (n < 1) return out;
+  s.getRange(2, 1, n, COST_HEADERS.length).getValues().forEach(r => {
+    const code = String(r[0]).trim();
+    if (!code) return;
+    (out[code] = out[code] || []).push({ type: String(r[2]), mat: String(r[3]).trim(), name: String(r[4]), qty: Number(r[5]) || 0, unit: String(r[6]), amount: Number(r[7]) || 0 });
+  });
+  return out;
+}
+
+// بيتحقق من السطور ويحسب التكلفة من أسعار الخامات الحالية
+function costOf_(lines, mats) {
+  const byCode = {};
+  mats.forEach(m => { byCode[m.code] = m; });
+  let total = 0;
+  const out = (lines || []).map(l => {
+    const type = String(l.type || '');
+    if (type === LINE_TYPE.EXP) {
+      const name = clean_(l.name, 60), amount = Number(l.amount);
+      if (!name) throw new Error('اكتب اسم المصروف');
+      if (!(amount >= 0) || !isFinite(amount)) throw new Error('مبلغ المصروف "' + name + '" لازم يكون رقم موجب');
+      total += amount;
+      return { type, mat: '', name, qty: '', unit: '', amount: round2_(amount) };
+    }
+    if (type !== LINE_TYPE.RAW && type !== LINE_TYPE.PACK) throw new Error('نوع السطر مش معروف');
+    const m = byCode[String(l.mat || '')];
+    if (!m) throw new Error('الخامة مش موجودة');
+    if (m.type !== type) throw new Error('"' + m.name + '" ' + (type === LINE_TYPE.RAW ? 'مش خامة' : 'مش تغليف'));
+    const qty = Number(l.qty);
+    if (!(qty > 0) || !isFinite(qty)) throw new Error('اكتب الكمية لـ "' + m.name + '"');
+    total += qty * m.ucost;
+    return { type, mat: m.code, name: m.name, qty, unit: m.unit, amount: round2_(qty * m.ucost) };
+  });
+  return { cost: round2_(total), lines: out };
+}
+
+// بيكتب سطور صنف واحد مكان القديمة (سطور فاضية = الصنف ملوش حسبة)
+function writeCosting_(code, pname, lines) {
+  const s = ensureSheet_(SH_COSTING, COST_HEADERS);
+  const n = s.getLastRow() - 1;
+  const keep = n > 0 ? s.getRange(2, 1, n, COST_HEADERS.length).getValues().filter(r => String(r[0]).trim() && String(r[0]).trim() !== code) : [];
+  const rows = keep.concat(lines.map(l => [code, safe_(pname), l.type, l.mat, safe_(l.name), l.qty, l.unit, l.amount]));
+  if (n > 0) s.getRange(2, 1, n, COST_HEADERS.length).clearContent();
+  if (rows.length) s.getRange(2, 1, rows.length, COST_HEADERS.length).setValues(rows);
+}
+
+// أسامي الأصناف اللي فيها الخامة دي
+function usedBy_(matCode, costing, products) {
+  costing = costing || readCosting_();
+  products = products || readProducts_();
+  return Object.keys(costing).filter(c => costing[c].some(l => l.mat === matCode))
+    .map(c => (products.find(p => p.code === c) || { name: c }).name);
+}
+
+// بيعيد حساب تكلفة الأصناف اللي فيها الخامات دي ويكتبها في سعر الشرا. سعر البيع ما بيتغيرش
+function recost_(matCodes) {
+  const costing = readCosting_(), mats = readMaterials_(), products = readProducts_();
+  const out = [];
+  Object.keys(costing).forEach(code => {
+    if (!costing[code].some(l => matCodes.indexOf(l.mat) > -1)) return;
+    const p = products.find(x => x.code === code);
+    if (!p) return;
+    const c = costOf_(costing[code], mats);
+    writeCosting_(code, p.name, c.lines);
+    if (c.cost !== p.cost) {
+      const s = sh_(SH.PRODUCTS);
+      s.getRange(p.row, PC.COST).setValue(c.cost);
+      s.getRange(p.row, PC.UPDATED).setValue(new Date());
+    }
+    out.push({ name: p.name, old: p.cost, cost: c.cost, price: p.price, sug: suggestPrice_(c.cost, p.margin) });
+  });
+  return out;
+}
+
+function recostLines_(list) {
+  return list.filter(x => x.cost !== x.old).map(x => '• ' + x.name + ': تكلفة ' + x.cost + ' ج (كانت ' + x.old + ') · بيع ' + x.price + ' ج' + (x.price < x.sug ? ' ⚠️ أقل من المقترح ' + x.sug + ' ج' : ''));
+}
+
+const theUnit_ = u => (String(u).indexOf('ال') === 0 ? u : 'ال' + u);
+
+function pkMove_(m, type, qty, ref) {
+  ensureSheet_(SH_PKMOVES, PKM_HEADERS).appendRow([new Date(), m.code, safe_(m.name), type, round2_(qty), m.ucost, m.stock, safe_(ref || '')]);
+}
+
+function setMatStock_(m, stock) {
+  m.stock = round2_(stock);
+  const s = sh_(SH_MATS);
+  s.getRange(m.row, MTC.STOCK).setValue(m.stock);
+  s.getRange(m.row, MTC.UPDATED).setValue(new Date());
+}
+
+function findMat_(code) {
+  const m = readMaterials_().find(x => x.code === String(code));
+  if (!m) throw new Error('الخامة مش موجودة');
+  return m;
+}
+
+// d: {code?, name, type, unit, qty, price, delivery, waste, min}
+// خامة: الكمية والسعر والتوصيل والتلف بيحسبوا تكلفة الوحدة، وتعديلها = شروة جديدة.
+// تغليف: أول مرة الكمية بتبقى الرصيد. التعديل بعد كده للاسم والوحدة والحد بس (الشروة من buyPackaging)
+function saveMaterial(pin, d) {
+  checkAdmin_(pin);
+  d = d || {};
+  const name = clean_(d.name, 60), unit = clean_(d.unit, 20) || 'كيلو';
+  if (!name) throw new Error('اكتب اسم الخامة');
+  if (d.type !== MAT_TYPE.RAW && d.type !== MAT_TYPE.PACK) throw new Error('اختار النوع: خامة ولا تغليف');
+  const min = Number(d.min) >= 0 ? Number(d.min) : 0;
+  const msg = [];
+  withLock_(() => {
+    const s = ensureSheet_(SH_MATS, MAT_HEADERS);
+    const all = readMaterials_();
+    const old = d.code ? all.find(m => m.code === String(d.code)) : null;
+    if (d.code && !old) throw new Error('الخامة مش موجودة');
+    if (all.some(m => m.name === name && (!old || m.code !== old.code))) throw new Error('فيه خامة بنفس الاسم');
+    if (old && (old.unit !== unit || old.type !== d.type)) {
+      const used = usedBy_(old.code);
+      if (used.length) throw new Error('ما ينفعش تغير الوحدة أو النوع، الخامة داخلة في: ' + used.join('، '));
+    }
+    const editPack = old && d.type === MAT_TYPE.PACK;
+    let qty = old ? old.qty : 0, price = old ? old.price : 0, delivery = old ? old.delivery : 0, waste = 0;
+    if (!editPack) {
+      qty = Number(d.qty); price = Number(d.price); delivery = Number(d.delivery) || 0; waste = d.type === MAT_TYPE.RAW ? Number(d.waste) || 0 : 0;
+      if (!(qty > 0) || !isFinite(qty)) throw new Error('اكتب الكمية');
+      if (!(price >= 0) || !isFinite(price)) throw new Error('اكتب السعر');
+      if (delivery < 0 || !isFinite(delivery)) throw new Error('التوصيل لازم يكون رقم موجب');
+      if (waste < 0 || waste >= 100) throw new Error('التلف لازم يكون من 0 لأقل من 100%');
+    }
+    const ucost = editPack ? old.ucost : matUnitCost_(qty, price, delivery, waste);
+    const stock = old ? old.stock : (d.type === MAT_TYPE.PACK ? qty : 0);
+    const row = [old ? old.code : '', safe_(name), d.type, safe_(unit), qty, price, delivery, waste, ucost, stock, d.type === MAT_TYPE.PACK ? min : '', new Date()];
+    if (old) {
+      s.getRange(old.row, 1, 1, row.length).setValues([row]);
+      if (old.ucost !== ucost) {
+        msg.push((d.type === MAT_TYPE.PACK ? '🫙 ' : '🥕 ') + name + ': ' + theUnit_(unit) + ' بقى ' + ucost + ' ج (كان ' + old.ucost + ')');
+      }
+      const lines = recostLines_(recost_([old.code]));
+      if (lines.length) msg.push('الأصناف اللي اتأثرت:', ...lines);
+    } else {
+      let code;
+      do { code = 'M' + String(nextNumber_('MAT_NO', 0)).padStart(3, '0'); } while (all.some(m => m.code === code));
+      row[0] = code;
+      s.appendRow(row);
+      if (d.type === MAT_TYPE.PACK) pkMove_(findMat_(code), 'شروة', qty, 'أول شروة');
+    }
+  });
+  if (msg.length) sendTelegram_(msg.join('\n'));
+  return adminData_();
+}
+
+function deleteMaterial(pin, code) {
+  checkAdmin_(pin);
+  withLock_(() => {
+    const m = findMat_(code);
+    const used = usedBy_(m.code);
+    if (used.length) throw new Error('ما ينفعش تتمسح، داخلة في: ' + used.join('، '));
+    if (m.type === MAT_TYPE.PACK && m.stock) { const st = m.stock; m.stock = 0; pkMove_(m, 'حذف', -st, ''); }
+    sh_(SH_MATS).deleteRow(m.row);
+  });
+  return adminData_();
+}
+
+// شروة تغليف: الرصيد بيزيد، وتكلفة الواحدة بتبقى تكلفة الشروة دي
+function buyPackaging(pin, d) {
+  checkAdmin_(pin);
+  d = d || {};
+  const qty = Number(d.qty), price = Number(d.price), delivery = Number(d.delivery) || 0;
+  if (!(qty > 0) || !isFinite(qty)) throw new Error('اكتب الكمية');
+  if (!(price >= 0) || !isFinite(price)) throw new Error('اكتب السعر');
+  if (delivery < 0 || !isFinite(delivery)) throw new Error('التوصيل لازم يكون رقم موجب');
+  const msg = [];
+  withLock_(() => {
+    const m = findMat_(d.code);
+    if (m.type !== MAT_TYPE.PACK) throw new Error('"' + m.name + '" مش تغليف');
+    const ucost = matUnitCost_(qty, price, delivery, 0), oldU = m.ucost;
+    sh_(SH_MATS).getRange(m.row, MTC.QTY, 1, 5).setValues([[qty, price, delivery, 0, ucost]]);
+    m.ucost = ucost;
+    setMatStock_(m, m.stock + qty);
+    pkMove_(m, 'شروة', qty, '');
+    msg.push('🫙 شروة ' + m.name + ': ' + qty + ' ' + m.unit + ' · ' + theUnit_(m.unit) + ' ' + ucost + ' ج' + (oldU !== ucost ? ' (كان ' + oldU + ')' : '') + ' · الرصيد ' + m.stock);
+    const lines = recostLines_(recost_([m.code]));
+    if (lines.length) msg.push('الأصناف اللي اتأثرت:', ...lines);
+  });
+  sendTelegram_(msg.join('\n'));
+  return adminData_();
+}
+
+function countPackaging(pin, d) {
+  checkAdmin_(pin);
+  d = d || {};
+  const actual = Number(d.actual);
+  if (!(actual >= 0) || !isFinite(actual) || String(d.actual) === '') throw new Error('اكتب العدد الموجود فعلًا');
+  withLock_(() => {
+    const m = findMat_(d.code);
+    if (m.type !== MAT_TYPE.PACK) throw new Error('"' + m.name + '" مش تغليف');
+    const diff = round2_(actual - m.stock);
+    setMatStock_(m, actual);
+    pkMove_(m, 'جرد', diff, '');
+  });
+  return adminData_();
+}
+
+// بيخصم تغليف الصنف مع الاستلام ويرجع سطور للرسالة
+function usePackaging_(p, qty, lines) {
+  const need = {};
+  lines.filter(l => l.type === LINE_TYPE.PACK).forEach(l => { need[l.mat] = (need[l.mat] || 0) + l.qty * qty; });
+  const mats = readMaterials_(), msg = [];
+  Object.keys(need).forEach(code => {
+    const m = mats.find(x => x.code === code);
+    if (!m) return;
+    setMatStock_(m, m.stock - need[code]);
+    pkMove_(m, 'استهلاك', -need[code], p.name);
+    msg.push('🫙 اتخصم ' + round2_(need[code]) + ' ' + m.unit + ' ' + m.name + ' (فاضل ' + m.stock + ')');
+    if (m.stock < 0) msg.push('⚠️ ' + m.name + ' بالسالب (' + m.stock + ')، سجّل شروة');
+    else if (m.min > 0 && m.stock <= m.min) msg.push('⚠️ ' + m.name + ' قرب يخلص (فاضل ' + m.stock + '، الحد ' + m.min + ')');
+  });
+  return msg;
+}
+
+// d: {code | new:{name, cat, unit, min}, lines:[{type, mat, name, qty, amount}], margin, price, cost?}
+// cost بيتاخد بس لصنف جديد من غير سطور. صنف موجود من غير سطور: الحسبة بتتمسح والتكلفة بتفضل
+function saveCosting(pin, d) {
+  checkAdmin_(pin);
+  d = d || {};
+  const margin = Number(d.margin), price = Number(d.price);
+  if (!(margin >= 0) || !isFinite(margin)) throw new Error('اكتب نسبة الربح');
+  if (!(price > 0) || !isFinite(price)) throw new Error('اكتب سعر البيع');
+  const msg = [];
+  withLock_(() => {
+    const c = costOf_(d.lines, readMaterials_());
+    let p;
+    if (d.new) {
+      const name = clean_(d.new.name, 60);
+      if (!name) throw new Error('اكتب اسم الصنف');
+      if (!(d.new.cat in getMargins_())) throw new Error('اختار الفئة');
+      const all = readProducts_();
+      if (all.some(x => x.name === name)) throw new Error('فيه صنف بنفس الاسم');
+      const cost = c.lines.length ? c.cost : Number(d.cost);
+      if (!(cost > 0)) throw new Error('ضيف خامة أو اكتب سعر الشرا');
+      let code;
+      do { code = 'P' + String(nextNumber_('PRODUCT_NO', 0)).padStart(3, '0'); } while (all.some(x => x.code === code));
+      const min = Number(d.new.min) >= 0 ? Number(d.new.min) : 0;
+      appendProduct_([code, safe_(name), d.new.cat, safe_(clean_(d.new.unit, 20) || 'كيلو'), cost, margin, price, 0, min, true, new Date()]);
+      logPrice_({ code, name }, '', price, 'صنف جديد', 'الأدمن');
+      p = findProduct_(code);
+      msg.push('🧮 صنف جديد ' + name + ': تكلفة ' + cost + ' ج · ربح ' + margin + '% · بيع ' + price + ' ج');
+    } else {
+      p = findProduct_(d.code);
+      const s = sh_(SH.PRODUCTS);
+      if (c.lines.length) s.getRange(p.row, PC.COST).setValue(c.cost);
+      s.getRange(p.row, PC.MARGIN).setValue(margin);
+      s.getRange(p.row, PC.UPDATED).setValue(new Date());
+      const oldPrice = p.price;
+      if (price !== p.price) changePrice_(p, price, 'حسبة التكلفة');
+      msg.push(c.lines.length
+        ? '🧮 حسبة ' + p.name + ': تكلفة ' + c.cost + ' ج · ربح ' + margin + '% · بيع ' + price + ' ج' + (oldPrice !== price ? ' (كان ' + oldPrice + ')' : '')
+        : '🧮 اتشالت حسبة ' + p.name + '، وسعر الشرا فضل ' + p.cost + ' ج');
+    }
+    writeCosting_(p.code, p.name, c.lines);
+  });
+  sendTelegram_(msg.join('\n'));
+  return adminData_();
 }
 
 /* ============================== الخصم ============================== */

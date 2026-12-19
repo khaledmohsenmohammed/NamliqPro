@@ -497,7 +497,12 @@ function packForm(kind, m) {
     '<div><label>التوصيل</label><input id="md" type="number" inputmode="decimal" step="any" placeholder="0"></div></div>';
   const nameFields = '<div class="two"><div><label>الاسم</label><input id="mn" value="' + esc(m ? m.name : '') + '" placeholder="برطمان نص كيلو"></div>' +
     '<div><label>الوحدة</label><select id="mu"' + (used.length ? ' disabled' : '') + '>' + matUnitOptions(m ? m.unit : 'قطعة') + '</select></div>' +
-    '<div><label>حد التنبيه</label><input id="mmi" type="number" inputmode="decimal" value="' + (m ? m.min : 20) + '"></div></div>';
+    '<div><label>حد التنبيه 🔔</label><input id="mmi" type="number" inputmode="decimal" value="' + (m ? m.min : 20) + '"></div></div>' +
+    '<p class="sub">لما الرصيد يوصل للحد أو أقل بيتبعت تنبيه على تليجرام مرة واحدة، ويرجع يشتغل بعد الشروة. صفر = من غير تنبيه.</p>' +
+    '<div class="two"><div><label>المجموعة</label><input id="mg" list="mgl" value="' + esc(m ? m.group : '') + '" placeholder="علبة الخضار">' +
+    '<datalist id="mgl">' + [...new Set(mats(PACK).map(x => x.group).filter(Boolean))].map(g => '<option value="' + esc(g) + '">').join('') + '</datalist></div>' +
+    '<div><label>مربوط بـ</label><select id="ml"><option value="عام">عام</option>' +
+    D.products.map(p => '<option value="' + esc(p.code) + '"' + (m && m.link === p.code ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('') + '</select></div></div>';
   f.innerHTML = '<div class="ibox"><p class="title">' + esc(t) + '</p>' +
     (kind === 'new' ? nameFields + buyFields : kind === 'buy' ? buyFields : kind === 'edit' ? nameFields : '<label>العدد الموجود فعلًا</label><input id="mc" type="number" inputmode="decimal" step="any">') +
     '<div class="hint h-info hide" id="mh"></div>' +
@@ -535,7 +540,7 @@ function packForm(kind, m) {
       if (await run('buyPackaging', [d], 'اتسجلت شروة ' + d.qty + ' ' + m.unit + ' ' + m.name)) V.pack();
       return;
     }
-    const d = { name: $('mn').value.trim(), type: PACK, unit: $('mu').value, min: num($('mmi').value) || 0 };
+    const d = { name: $('mn').value.trim(), type: PACK, unit: $('mu').value, min: num($('mmi').value) || 0, group: $('mg').value.trim(), link: $('ml').value };
     if (!d.name) return toast('اكتب الاسم', false);
     if (kind === 'edit') d.code = m.code;
     else {
@@ -797,12 +802,14 @@ const V = {
 
   /* ---------------- التغليف ---------------- */
   pack() {
-    const list = mats(PACK);
-    P().innerHTML = '<p class="title">التغليف</p><p class="sub" style="margin:0 0 6px">بيتخصم لوحده لما تسجل استلام لصنف ليه حسبة.</p>' +
+    const list = mats(PACK).slice().sort((a, b) => (a.group || '\uffff').localeCompare(b.group || '\uffff', 'ar') || a.name.localeCompare(b.name, 'ar'));
+    const linkName = c => (c && c !== 'عام' ? ((byCode(c) || {}).name || c) : 'عام');
+    P().innerHTML = '<p class="title">التغليف</p><p class="sub" style="margin:0 0 6px">بيتخصم لوحده لما تسجل استلام لصنف ليه حسبة. لما يوصل لحد التنبيه بيتبعت تنبيه على تليجرام.</p>' +
       '<div id="mf"></div>' +
-      (list.length ? list.map(m => { const low = m.stock <= m.min;
+      (list.length ? list.map(m => { const low = m.min > 0 ? m.stock <= m.min : m.stock < 0;
         return '<div class="row"><div>' + esc(m.name) + ' <span class="pill' + (low ? ' low' : '') + '">' + (m.stock < 0 ? 'بالسالب ' : '') + m.stock + ' ' + esc(m.unit) + '</span>' +
-          '<div class="sub">الحد ' + m.min + ' · ' + esc(theU(m.unit)) + ' ' + m.ucost + ' ج</div></div>' +
+          '<div class="sub">' + (m.min > 0 ? '🔔 الحد ' + m.min : 'من غير تنبيه') + ' · ' + esc(theU(m.unit)) + ' ' + m.ucost + ' ج</div>' +
+          '<div class="sub">' + (m.group ? esc(m.group) + ' · ' : '') + 'مربوط بـ ' + esc(linkName(m.link)) + '</div></div>' +
           '<div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end"><button class="btn pri sm" data-pb="' + esc(m.code) + '">شروة</button><button class="btn sec sm" data-pc="' + esc(m.code) + '">جرد</button><button class="btn sec sm" data-pe="' + esc(m.code) + '">تعديل</button></div></div>'; }).join('')
         : '<p class="sub">لسه مفيش تغليف.</p>') +
       '<button class="btn sec" id="nw" style="width:100%;margin-top:12px">➕ تغليف جديد</button>';

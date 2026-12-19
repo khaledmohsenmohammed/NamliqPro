@@ -66,10 +66,12 @@ const PAY = { NONE: 'لسه', PART: 'عربون', FULL: 'مدفوع' };
 
 // الخامات وحسبة التكلفة ومخزون التغليف (الشيتات دي بتتعمل لوحدها أول ما تتحتاج)
 const SH_MATS = 'الخامات', SH_COSTING = 'التكاليف', SH_PKMOVES = 'حركات التغليف';
-const MAT_HEADERS = ['الكود', 'الاسم', 'النوع', 'الوحدة', 'الكمية', 'سعر الوحدة', 'التوصيل', 'التلف %', 'تكلفة الوحدة واصلة', 'الرصيد', 'حد التنبيه', 'آخر تحديث'];
-const MTC = { CODE: 1, NAME: 2, TYPE: 3, UNIT: 4, QTY: 5, PRICE: 6, DELIV: 7, WASTE: 8, UCOST: 9, STOCK: 10, MIN: 11, UPDATED: 12 };
+const MAT_HEADERS = ['الكود', 'الاسم', 'النوع', 'الوحدة', 'الكمية', 'سعر الوحدة', 'التوصيل', 'التلف %', 'تكلفة الوحدة واصلة', 'الرصيد', 'حد التنبيه', 'آخر تحديث', 'المجموعة', 'مربوط بـ'];
+const MTC = { CODE: 1, NAME: 2, TYPE: 3, UNIT: 4, QTY: 5, PRICE: 6, DELIV: 7, WASTE: 8, UCOST: 9, STOCK: 10, MIN: 11, UPDATED: 12, GROUP: 13, LINK: 14 };
 const COST_HEADERS = ['كود الصنف', 'الصنف', 'النوع', 'كود الخامة', 'الاسم', 'الكمية', 'الوحدة', 'التكلفة'];
-const PKM_HEADERS = ['التاريخ', 'الكود', 'الاسم', 'النوع', 'الكمية', 'سعر الوحدة', 'الرصيد بعد', 'المرجع'];
+const PKM_HEADERS = ['التاريخ', 'الكود', 'الاسم', 'النوع', 'الكمية', 'سعر الوحدة', 'الرصيد بعد', 'المرجع', 'الإجمالي', 'المجموعة', 'مربوط بـ'];
+// التغليف ممكن يبقى مربوط بصنف واحد أو "عام". عمود "تكلفة التغليف" في المنتجات (بعد آخر تحديث) بيتحسب لوحده
+const PACK_GENERAL = 'عام', PC_PACK = 12, PC_PACK_TITLE = 'تكلفة التغليف';
 const MAT_TYPE = { RAW: 'خامة', PACK: 'تغليف' };
 const LINE_TYPE = { RAW: 'خامة', EXP: 'مصروف', PACK: 'تغليف' };
 
@@ -867,7 +869,7 @@ function receiveStock(pin, d) {
   let cost = Number(d.cost);
   if (!(qty > 0) || qty > 100000) throw new Error('اكتب الكمية');
   const expiry = parseDate_(d.expiry);
-  const msg = [];
+  const msg = [], alert = [];
   withLock_(() => {
     const p = findProduct_(d.code);
     const lines = readCosting_()[p.code] || [];
@@ -885,9 +887,10 @@ function receiveStock(pin, d) {
       changePrice_(p, np, 'استلام بسعر شرا جديد');
       msg.push('🏷️ سعر البيع بقى ' + np + ' ج');
     }
-    if (lines.length) msg.push(...usePackaging_(p, qty, lines));
+    if (lines.length) msg.push(...usePackaging_(p, qty, lines, alert));
   });
   sendTelegram_(msg.join('\n'));
+  sendPkAlerts_(alert);
   return adminData_();
 }
 
@@ -1548,7 +1551,7 @@ function adminData_() {
   return {
     products: products.map(p => ({ code: p.code, name: p.name, cat: p.cat, unit: p.unit, cost: p.cost, margin: p.margin, price: p.price, qty: p.qty, min: p.min, on: p.on })),
     margins: getMargins_(),
-    materials: readMaterials_().map(m => ({ code: m.code, name: m.name, type: m.type, unit: m.unit, qty: m.qty, price: m.price, delivery: m.delivery, waste: m.waste, ucost: m.ucost, stock: m.stock, min: m.min })),
+    materials: readMaterials_().map(m => ({ code: m.code, name: m.name, type: m.type, unit: m.unit, qty: m.qty, price: m.price, delivery: m.delivery, waste: m.waste, ucost: m.ucost, stock: m.stock, min: m.min, group: m.group, link: m.link })),
     costing: readCosting_(),
     statuses: Object.values(STATUS),
     stats: { todayCount, todaySales, low: products.filter(p => p.on && p.qty <= p.min).length },
@@ -1572,7 +1575,17 @@ function ensureSheet_(name, headers) {
     s.setFrozenRows(1);
     s.getRange('A:A').setNumberFormat('@');
   }
+  addHeaders_(s, headers);
   return s;
+}
+
+// الشيتات القديمة: العناوين اللي اتزودت بعد ما الشيت اتعمل بتتكتب في آخرها
+function addHeaders_(s, headers) {
+  if (s.getMaxColumns() < headers.length) s.insertColumnsAfter(s.getMaxColumns(), headers.length - s.getMaxColumns());
+  const have = s.getRange(1, 1, 1, headers.length).getValues()[0];
+  headers.forEach((h, i) => {
+    if (!String(have[i]).trim()) s.getRange(1, i + 1).setValue(h).setFontWeight('bold').setBackground('#F7E1DE').setFontColor('#4A2335');
+  });
 }
 
 // تكلفة الوحدة واصلة: (الكمية × السعر + التوصيل) ÷ الكمية، وبعدين ÷ (1 − التلف)
@@ -1585,6 +1598,7 @@ function readMaterials_() {
   if (!s) return [];
   const n = s.getLastRow() - 1;
   if (n < 1) return [];
+  if (s.getMaxColumns() < MAT_HEADERS.length) s.insertColumnsAfter(s.getMaxColumns(), MAT_HEADERS.length - s.getMaxColumns());
   return s.getRange(2, 1, n, MAT_HEADERS.length).getValues().map((r, i) => ({
     row: i + 2,
     code: String(r[0]).trim(),
@@ -1597,7 +1611,9 @@ function readMaterials_() {
     waste: Number(r[7]) || 0,
     ucost: Number(r[8]) || 0,
     stock: Number(r[9]) || 0,
-    min: Number(r[10]) || 0
+    min: Number(r[10]) || 0,
+    group: String(r[12]).trim(),
+    link: String(r[2]) === MAT_TYPE.PACK ? (String(r[13]).trim() || PACK_GENERAL) : ''
   })).filter(m => m.code);
 }
 
@@ -1686,8 +1702,65 @@ function recostLines_(list) {
 
 const theUnit_ = u => (String(u).indexOf('ال') === 0 ? u : 'ال' + u);
 
-function pkMove_(m, type, qty, ref) {
-  ensureSheet_(SH_PKMOVES, PKM_HEADERS).appendRow([new Date(), m.code, safe_(m.name), type, round2_(qty), m.ucost, m.stock, safe_(ref || '')]);
+// total: المدفوع في الشروة (الكمية × السعر + التوصيل). باقي الحركات: الكمية × تكلفة الواحدة
+function pkMove_(m, type, qty, ref, total) {
+  const link = m.link && m.link !== PACK_GENERAL ? (readProducts_().find(p => p.code === m.link) || { name: m.link }).name : PACK_GENERAL;
+  ensureSheet_(SH_PKMOVES, PKM_HEADERS).appendRow([new Date(), m.code, safe_(m.name), type, round2_(qty), m.ucost, m.stock, safe_(ref || ''),
+    round2_(total == null ? qty * m.ucost : total), safe_(m.group || ''), safe_(link)]);
+}
+
+// تنبيه التغليف: مرة واحدة لما الرصيد يوصل للحد أو أقل، وبيرجع يشتغل لما الرصيد يعلى فوق الحد.
+// الأكواد اللي اتبعت لها تنبيه في Script Properties (PK_ALERTED). بيرجع سطور الرسالة
+function pkAlerts_(list) {
+  const p = props_();
+  let sent;
+  try { sent = JSON.parse(p.getProperty('PK_ALERTED') || '[]'); } catch (e) { sent = []; }
+  const before = sent.join(','), out = [];
+  list.forEach(m => {
+    const i = sent.indexOf(m.code);
+    const low = m.type === MAT_TYPE.PACK && m.min > 0 && m.stock <= m.min;
+    if (low && i < 0) {
+      sent.push(m.code);
+      out.push('• ' + m.name + ': فاضل ' + m.stock + ' ' + m.unit + ' (الحد ' + m.min + ')' + (m.stock < 0 ? ' ⚠️ بالسالب' : ''));
+    } else if (!low && i > -1) sent.splice(i, 1);
+  });
+  if (sent.join(',') !== before) p.setProperty('PK_ALERTED', JSON.stringify(sent));
+  return out;
+}
+
+function sendPkAlerts_(lines) {
+  if (lines.length) sendTelegram_('🔔 تغليف قرب يخلص\n' + lines.join('\n') + '\nسجّل شروة من 🫙 التغليف في صفحة الأدمن');
+}
+
+// عمود "تكلفة التغليف" في المنتجات: التغليف اللي في حسبة الصنف بكميته، زائد التغليف المربوط بيه ومش في حسبته (واحدة).
+// للعرض بس: التغليف اللي في الحسبة داخل أصلًا في سعر الشرا، والمربوط بس مش داخل
+function refreshPackCost_() {
+  const s = sh_(SH.PRODUCTS), products = readProducts_();
+  if (!products.length) return;
+  if (s.getMaxColumns() < PC_PACK) s.insertColumnsAfter(s.getMaxColumns(), PC_PACK - s.getMaxColumns());
+  const h = s.getRange(1, PC_PACK);
+  if (String(h.getValue()).trim() !== PC_PACK_TITLE) h.setValue(PC_PACK_TITLE).setFontWeight('bold').setBackground('#F7E1DE').setFontColor('#4A2335');
+  const costing = readCosting_(), mats = readMaterials_().filter(m => m.type === MAT_TYPE.PACK);
+  const byCode = {};
+  mats.forEach(m => { byCode[m.code] = m; });
+  const val = {};
+  products.forEach(p => {
+    const inCost = {};
+    let t = 0, any = false;
+    (costing[p.code] || []).filter(l => l.type === LINE_TYPE.PACK && byCode[l.mat]).forEach(l => { t += l.qty * byCode[l.mat].ucost; inCost[l.mat] = 1; any = true; });
+    mats.filter(m => m.link === p.code && !inCost[m.code]).forEach(m => { t += m.ucost; any = true; });
+    val[p.row] = any ? round2_(t) : '';
+  });
+  const last = Math.max.apply(null, products.map(p => p.row));
+  const col = s.getRange(2, PC_PACK, last - 1, 1).getValues().map((r, i) => [(i + 2) in val ? val[i + 2] : r[0]]);
+  s.getRange(2, PC_PACK, last - 1, 1).setValues(col);
+}
+
+function packLink_(v) {
+  const link = clean_(v, 20);
+  if (!link || link === PACK_GENERAL) return PACK_GENERAL;
+  if (!readProducts_().some(p => p.code === link)) throw new Error('الصنف المربوط مش موجود');
+  return link;
 }
 
 function setMatStock_(m, stock) {
@@ -1713,7 +1786,10 @@ function saveMaterial(pin, d) {
   if (!name) throw new Error('اكتب اسم الخامة');
   if (d.type !== MAT_TYPE.RAW && d.type !== MAT_TYPE.PACK) throw new Error('اختار النوع: خامة ولا تغليف');
   const min = Number(d.min) >= 0 ? Number(d.min) : 0;
+  const group = d.type === MAT_TYPE.PACK ? clean_(d.group, 40) : '';
+  const link = d.type === MAT_TYPE.PACK ? packLink_(d.link) : '';
   const msg = [];
+  let alert = [];
   withLock_(() => {
     const s = ensureSheet_(SH_MATS, MAT_HEADERS);
     const all = readMaterials_();
@@ -1735,7 +1811,7 @@ function saveMaterial(pin, d) {
     }
     const ucost = editPack ? old.ucost : matUnitCost_(qty, price, delivery, waste);
     const stock = old ? old.stock : (d.type === MAT_TYPE.PACK ? qty : 0);
-    const row = [old ? old.code : '', safe_(name), d.type, safe_(unit), qty, price, delivery, waste, ucost, stock, d.type === MAT_TYPE.PACK ? min : '', new Date()];
+    const row = [old ? old.code : '', safe_(name), d.type, safe_(unit), qty, price, delivery, waste, ucost, stock, d.type === MAT_TYPE.PACK ? min : '', new Date(), safe_(group), link];
     if (old) {
       s.getRange(old.row, 1, 1, row.length).setValues([row]);
       if (old.ucost !== ucost) {
@@ -1748,10 +1824,13 @@ function saveMaterial(pin, d) {
       do { code = 'M' + String(nextNumber_('MAT_NO', 0)).padStart(3, '0'); } while (all.some(m => m.code === code));
       row[0] = code;
       s.appendRow(row);
-      if (d.type === MAT_TYPE.PACK) pkMove_(findMat_(code), 'شروة', qty, 'أول شروة');
+      if (d.type === MAT_TYPE.PACK) pkMove_(findMat_(code), 'شروة', qty, 'أول شروة', qty * price + delivery);
     }
+    if (d.type === MAT_TYPE.PACK) alert = pkAlerts_([findMat_(old ? old.code : row[0])]);
+    refreshPackCost_();
   });
   if (msg.length) sendTelegram_(msg.join('\n'));
+  sendPkAlerts_(alert);
   return adminData_();
 }
 
@@ -1763,6 +1842,8 @@ function deleteMaterial(pin, code) {
     if (used.length) throw new Error('ما ينفعش تتمسح، داخلة في: ' + used.join('، '));
     if (m.type === MAT_TYPE.PACK && m.stock) { const st = m.stock; m.stock = 0; pkMove_(m, 'حذف', -st, ''); }
     sh_(SH_MATS).deleteRow(m.row);
+    pkAlerts_([Object.assign({}, m, { min: 0 })]);
+    refreshPackCost_();
   });
   return adminData_();
 }
@@ -1776,6 +1857,7 @@ function buyPackaging(pin, d) {
   if (!(price >= 0) || !isFinite(price)) throw new Error('اكتب السعر');
   if (delivery < 0 || !isFinite(delivery)) throw new Error('التوصيل لازم يكون رقم موجب');
   const msg = [];
+  let alert = [];
   withLock_(() => {
     const m = findMat_(d.code);
     if (m.type !== MAT_TYPE.PACK) throw new Error('"' + m.name + '" مش تغليف');
@@ -1783,12 +1865,15 @@ function buyPackaging(pin, d) {
     sh_(SH_MATS).getRange(m.row, MTC.QTY, 1, 5).setValues([[qty, price, delivery, 0, ucost]]);
     m.ucost = ucost;
     setMatStock_(m, m.stock + qty);
-    pkMove_(m, 'شروة', qty, '');
+    pkMove_(m, 'شروة', qty, '', qty * price + delivery);
     msg.push('🫙 شروة ' + m.name + ': ' + qty + ' ' + m.unit + ' · ' + theUnit_(m.unit) + ' ' + ucost + ' ج' + (oldU !== ucost ? ' (كان ' + oldU + ')' : '') + ' · الرصيد ' + m.stock);
     const lines = recostLines_(recost_([m.code]));
     if (lines.length) msg.push('الأصناف اللي اتأثرت:', ...lines);
+    alert = pkAlerts_([m]);
+    refreshPackCost_();
   });
   sendTelegram_(msg.join('\n'));
+  sendPkAlerts_(alert);
   return adminData_();
 }
 
@@ -1797,21 +1882,24 @@ function countPackaging(pin, d) {
   d = d || {};
   const actual = Number(d.actual);
   if (!(actual >= 0) || !isFinite(actual) || String(d.actual) === '') throw new Error('اكتب العدد الموجود فعلًا');
+  let alert = [];
   withLock_(() => {
     const m = findMat_(d.code);
     if (m.type !== MAT_TYPE.PACK) throw new Error('"' + m.name + '" مش تغليف');
     const diff = round2_(actual - m.stock);
     setMatStock_(m, actual);
     pkMove_(m, 'جرد', diff, '');
+    alert = pkAlerts_([m]);
   });
+  sendPkAlerts_(alert);
   return adminData_();
 }
 
-// بيخصم تغليف الصنف مع الاستلام ويرجع سطور للرسالة
-function usePackaging_(p, qty, lines) {
+// بيخصم تغليف الصنف مع الاستلام ويرجع سطور للرسالة. alert بيتملى بسطور تنبيه "قرب يخلص" (مرة واحدة لكل تغليف)
+function usePackaging_(p, qty, lines, alert) {
   const need = {};
   lines.filter(l => l.type === LINE_TYPE.PACK).forEach(l => { need[l.mat] = (need[l.mat] || 0) + l.qty * qty; });
-  const mats = readMaterials_(), msg = [];
+  const mats = readMaterials_(), msg = [], used = [];
   Object.keys(need).forEach(code => {
     const m = mats.find(x => x.code === code);
     if (!m) return;
@@ -1819,8 +1907,9 @@ function usePackaging_(p, qty, lines) {
     pkMove_(m, 'استهلاك', -need[code], p.name);
     msg.push('🫙 اتخصم ' + round2_(need[code]) + ' ' + m.unit + ' ' + m.name + ' (فاضل ' + m.stock + ')');
     if (m.stock < 0) msg.push('⚠️ ' + m.name + ' بالسالب (' + m.stock + ')، سجّل شروة');
-    else if (m.min > 0 && m.stock <= m.min) msg.push('⚠️ ' + m.name + ' قرب يخلص (فاضل ' + m.stock + '، الحد ' + m.min + ')');
+    used.push(m);
   });
+  if (alert) alert.push(...pkAlerts_(used));
   return msg;
 }
 
@@ -1864,6 +1953,7 @@ function saveCosting(pin, d) {
         : '🧮 اتشالت حسبة ' + p.name + '، وسعر الشرا فضل ' + p.cost + ' ج');
     }
     writeCosting_(p.code, p.name, c.lines);
+    refreshPackCost_();
   });
   sendTelegram_(msg.join('\n'));
   return adminData_();

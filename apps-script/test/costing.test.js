@@ -271,7 +271,7 @@ test('packaging under its minimum after receiving sends a warning', () => {
   pickle(env);
   env.tg.length = 0;
   env.g.receiveStock(ADMIN, { code: 'P001', qty: 75, cost: 1 });
-  assert.match(env.sent().join('\n'), /⚠️ برطمان قرب يخلص \(فاضل 25، الحد 30\)/);
+  assert.match(env.sent().join('\n'), /🔔 تغليف قرب يخلص\n• برطمان: فاضل 25 قطعة \(الحد 30\)/);
 });
 
 test('receiving a product without costing works as before', () => {

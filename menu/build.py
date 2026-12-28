@@ -1,6 +1,8 @@
-"""منيو نملية: 3 تصميمات من ملف أسعار واحد.
-عدّل الأسعار في "الأسعار.json" وبعدين:  python3 menu/build.py   (الصور بتطلع في menu/output)"""
+"""منيو نملية. التصميم المعتمد: دولاب النملية.
+عدّل الأسعار في "الأسعار.json" وبعدين:  python3 menu/build.py   (الصور النهائية بتطلع في menu/final)
+لكل الأفكار:  python3 menu/build.py all   (فكرة 2 و3 بيطلعوا في menu/output)"""
 import json, math, os, subprocess, sys, tempfile, shutil
+from concurrent.futures import ThreadPoolExecutor
 D = os.path.dirname(os.path.abspath(__file__)); U = 'file://' + D + '/assets/'
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 data = json.load(open(D + '/الأسعار.json', encoding='utf-8'))
@@ -51,7 +53,7 @@ def shelf(page):
     .pr b{{font:400 {42 if two else 47}px/1 Lal;white-space:nowrap}}.pr i{{font:700 21px/1.15 Cairo;font-style:normal;white-space:nowrap}}
     .sh{{flex:1;display:flex;flex-direction:column;min-height:0}}.row{{flex:1;display:flex;gap:16px;padding:{5 if two else 9}px 16px {4 if two else 7}px;min-height:0}}
     .pl{{height:{7 if two else 9}px;background:{WOOD}}}
-    .sec{{height:46px;display:flex;align-items:center;justify-content:center;background:{SAGE};color:{CREAM};font:400 38px/1 Lal;border-bottom:4px solid {MUL}}}"""
+    .sec{{height:46px;padding-top:9px;display:flex;align-items:center;justify-content:center;background:{SAGE};color:{CREAM};font:400 38px/1 Lal;border-bottom:4px solid {MUL}}}"""
     def rows(items):
         o = ''
         for i in range(0, len(items), 2):
@@ -59,7 +61,7 @@ def shelf(page):
             for n, w, p, k, col in items[i:i+2]:
                 c += f'<div class="cell">{icon(k, col, 62 if two else 74)}<div class="nm fit" data-max="{32 if two else 38}"><div>{n}</div></div><div class="pr"><b>{ar(p)} ج</b><i>{w}</i></div></div>'
             if len(items[i:i+2]) == 1:
-                c += f'<div class="cell" style="background:{BLUSH};justify-content:center;padding:0;border-style:dashed"><div style="font:400 34px/1.2 Lal;color:{ROSE};text-align:center">جاهز على طول</div></div>'
+                c += f'<div class="cell" style="background:{BLUSH};justify-content:center;border-style:dashed"><div style="font:400 34px/1.2 Lal;color:{ROSE};text-align:center">جاهز على طول</div></div>'
             o += f'<div class="sh"><div class="row">{c}</div><div class="pl"></div></div>'
         return o
     body = ''.join((f'<div class="sec">{s}</div>' if two else '') + rows(data[s]) for s in secs)
@@ -126,22 +128,29 @@ CHECK = """<script>
 // الخط بيصغر لحد ما الاسم يدخل في سطرين جوه خانته، وبعدها فحص إن مفيش حاجة مقصوصة
 document.fonts.ready.then(()=>{let bad=[],min=99;const R=e=>e.getBoundingClientRect();
 document.querySelectorAll('.fit').forEach(e=>{const t=e.firstElementChild,box=e.closest('.cell,.c');let f=+e.dataset.max;
- for(;f>20;f--){e.style.fontSize=f+'px';const lh=parseFloat(getComputedStyle(t).lineHeight);const n=e.classList.contains('nm')&&f<=27?3:2;if(t.offsetHeight<=lh*n+2&&t.scrollWidth<=e.clientWidth&&t.offsetHeight<=(e.classList.contains('nm')?box.clientHeight:e.clientHeight)+1)break}
+ for(;f>20;f--){e.style.fontSize=f+'px';const lh=parseFloat(getComputedStyle(t).lineHeight);const n=e.classList.contains('nm')&&f<=27?3:2;if(t.offsetHeight<=lh*n+2&&t.scrollWidth<=e.clientWidth&&t.offsetHeight<=(e.classList.contains('nm')?box.clientHeight-(n==3?10:18):e.clientHeight+1))break}
  min=Math.min(min,f);if(f<=22)bad.push('small '+f+':'+t.textContent);
  const q=document.createRange();q.selectNodeContents(t);for(const a of q.getClientRects())for(const o of box.querySelectorAll('.ic,.pr,.p span')){const b=R(o);if(a.left<b.right&&b.left<a.right&&a.top+a.height*.3<b.bottom&&b.top<a.bottom-a.height*.3)bad.push('overlap:'+t.textContent)}});
 document.querySelectorAll('.pr b,.pr i').forEach(e=>{const b=R(e),p=R(e.parentElement);if(b.left<p.left||b.right>p.right||b.top<p.top-2||b.bottom>p.bottom+2)bad.push('price:'+e.textContent)});
 document.querySelectorAll('.l').forEach(e=>{if(e.scrollWidth>e.clientWidth+1||R(e.querySelector('.dt')).width<20)bad.push('wide:'+e.textContent)});
 document.body.dataset.bad=(bad.join(' | ')||'none')+' min='+min})</script>"""
+def render(job):
+    d, i, html, out, tmp = job; f = f'{tmp}/{d}{i}.html'
+    open(f, 'w', encoding='utf-8').write(f'<!DOCTYPE html><html lang="ar"><head><meta charset="utf-8"></head><body>{html}{CHECK}</body></html>')
+    a = [CHROME, '--headless=new', f'--user-data-dir={tmp}/c{d}{i}', '--hide-scrollbars', '--allow-file-access-from-files', f'--window-size={W},{H}', '--virtual-time-budget=4000']
+    dom = subprocess.run(a + ['--dump-dom', 'file://' + f], capture_output=True, text=True, timeout=60).stdout
+    subprocess.run(a + ['--force-device-scale-factor=2', f'--screenshot={out}', 'file://' + f], capture_output=True, timeout=60, check=True)
+    return f"{d} {i+1} مشاكل: " + (dom.split('data-bad="')[1].split('"')[0] if 'data-bad="' in dom else 'الفحص ما اشتغلش')
+
 def main():
-    tmp = tempfile.mkdtemp(); names = {1: 'دولاب النملية', 2: 'كروت بوب', 3: 'كلاسيك بالصور'}
-    for d, fn in ((1, lambda p, i: shelf(p)), (2, pop), (3, classic)):
-        out = f'{D}/output/{d} - {names[d]}'; os.makedirs(out, exist_ok=True)
-        for i, p in enumerate(PAGES):
-            f = f'{tmp}/{d}{i}.html'
-            open(f, 'w', encoding='utf-8').write(f'<!DOCTYPE html><html lang="ar"><head><meta charset="utf-8"></head><body>{fn(p, i)}{CHECK}</body></html>')
-            a = [CHROME, '--headless=new', f'--user-data-dir={tmp}/c', '--hide-scrollbars', '--allow-file-access-from-files', f'--window-size={W},{H}', '--virtual-time-budget=4000']
-            dom = subprocess.run(a + ['--dump-dom', 'file://' + f], capture_output=True, text=True).stdout
-            print(d, i + 1, 'مشاكل:', dom.split('data-bad="')[1].split('"')[0] if 'data-bad="' in dom else '?')
-            subprocess.run(a + ['--force-device-scale-factor=2', f'--screenshot={out}/منيو نملية {i+1}.png', 'file://' + f], capture_output=True)
+    tmp = tempfile.mkdtemp(); jobs = []
+    final = ['منيو نملية 1 - العلب', 'منيو نملية 2 - أكياس الخضار', 'منيو نملية 3 - الأطباق والمنوعات']
+    designs = [(1, lambda p, i: shelf(p), 'final')]
+    if 'all' in sys.argv: designs += [(2, pop, 'output/2 - كروت بوب'), (3, classic, 'output/3 - كلاسيك بالصور')]
+    for d, fn, out in designs:
+        os.makedirs(f'{D}/{out}', exist_ok=True)
+        jobs += [(d, i, fn(p, i), f"{D}/{out}/{final[i] if d == 1 else f'منيو نملية {i+1}'}.png", tmp) for i, p in enumerate(PAGES)]
+    with ThreadPoolExecutor(3) as ex:
+        for r in ex.map(render, jobs): print(r)
     shutil.rmtree(tmp, ignore_errors=True)
 if __name__ == '__main__': main()

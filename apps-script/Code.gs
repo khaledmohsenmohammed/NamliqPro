@@ -68,12 +68,21 @@ const PAY = { NONE: 'لسه', PART: 'عربون', FULL: 'مدفوع' };
 const SH_MATS = 'الخامات', SH_COSTING = 'التكاليف', SH_PKMOVES = 'حركات التغليف';
 const MAT_HEADERS = ['الكود', 'الاسم', 'النوع', 'الوحدة', 'الكمية', 'سعر الوحدة', 'التوصيل', 'التلف %', 'تكلفة الوحدة واصلة', 'الرصيد', 'حد التنبيه', 'آخر تحديث', 'المجموعة', 'مربوط بـ'];
 const MTC = { CODE: 1, NAME: 2, TYPE: 3, UNIT: 4, QTY: 5, PRICE: 6, DELIV: 7, WASTE: 8, UCOST: 9, STOCK: 10, MIN: 11, UPDATED: 12, GROUP: 13, LINK: 14 };
-const COST_HEADERS = ['كود الصنف', 'الصنف', 'النوع', 'كود الخامة', 'الاسم', 'الكمية', 'الوحدة', 'التكلفة'];
+const COST_HEADERS = ['كود الصنف', 'الصنف', 'النوع', 'كود الخامة', 'الاسم', 'الكمية', 'الوحدة', 'التكلفة', 'بند المصروفات'];
 const PKM_HEADERS = ['التاريخ', 'الكود', 'الاسم', 'النوع', 'الكمية', 'سعر الوحدة', 'الرصيد بعد', 'المرجع', 'الإجمالي', 'المجموعة', 'مربوط بـ'];
 // التغليف ممكن يبقى مربوط بصنف واحد أو "عام". عمود "تكلفة التغليف" في المنتجات (بعد آخر تحديث) بيتحسب لوحده
 const PACK_GENERAL = 'عام', PC_PACK = 12, PC_PACK_TITLE = 'تكلفة التغليف';
 const MAT_TYPE = { RAW: 'خامة', PACK: 'تغليف' };
 const LINE_TYPE = { RAW: 'خامة', EXP: 'مصروف', PACK: 'تغليف' };
+
+// المصروفات الثابتة (إيجار، كهربا، مرتبات) ودفعاتها. الشيتين بيتعملوا لوحدهم. الأسامي والمبالغ في الشيت بس، وما بتتبعتش على تليجرام
+const SH_EXP = 'المصروفات الثابتة', SH_EXPM = 'دفعات المصروفات';
+const EXP_HEADERS = ['الكود', 'الاسم', 'النوع', 'المبلغ الشهري', 'من شهر', 'لحد شهر', 'آخر تحديث'];
+const EXPM_HEADERS = ['رقم الحركة', 'التاريخ', 'الشهر', 'الكود', 'الاسم', 'النوع', 'الحركة', 'المبلغ', 'الطريقة', 'ملاحظة', 'الحالة'];
+const EXP_TYPES = ['إيجار', 'كهربا', 'مرتبات', 'أخرى'];
+const EXP_MOVE = { PAY: 'دفعة', BILL: 'فاتورة', VOID: 'اتلغت' };
+// تكلفة الوحدة وقت البيع، ونصيبها من المصروفات الثابتة، في آخر شيت بنود الأوردرات
+const ITEM_COST_COLS = ['تكلفة الوحدة', 'منها مصروفات ثابتة'], ITEM_COLS = 9;
 
 const DEFAULT_MARGINS = [['العلب', 30], ['أكياس الخضار', 30], ['الأطباق', 30], ['منوعات', 30]];
 
@@ -397,6 +406,7 @@ function submitOrder(o) {
     no = nextNumber_('ORDER_NO', 1000);
     const now = new Date();
     const itemRows = [];
+    const costing = readCosting_();
     codes.forEach(c => {
       const p = byCode[c], q = want[c].qty, before = p.qty;
       setQty_(p, before - q);
@@ -404,7 +414,7 @@ function submitOrder(o) {
       if (before > p.min && p.qty <= p.min) lows.push(p);
       sub += q * p.price;
       lines.push(p.name + ' × ' + q);
-      itemRows.push([no, now, p.code, p.name, q, p.price, q * p.price]);
+      itemRows.push([no, now, p.code, p.name, q, p.price, q * p.price].concat(costStamp_(p, costing)));
     });
     total = sub - disc + area.fee;
 
@@ -412,6 +422,7 @@ function submitOrder(o) {
       lines.join('، '), sub, area.fee, total, STATUS.NEW, safe_(clean_(o.notes, 200)), safe_(staff), due, '', '', '', payMethod, paid, round2_(total - paid), payStatus_(paid, total), '', '', pct || '', disc || '', '']);
     orderRow = sh_(SH.ORDERS).getLastRow();
     if (paid > 0) sh_(SH.PAYMENTS).appendRow([now, no, paid, payMethod, safe_(payRef), safe_(staff), payType === 'full' ? 'دفع كامل مع الأوردر' : 'عربون']);
+    ensureItemCols_();
     appendRows_(sh_(SH.ITEMS), itemRows);
     logChange_(no, staff, 'أوردر جديد', lines.join('، ') + (pct ? ' · خصم ' + pct + '%' : ''), '', total);
     SpreadsheetApp.flush();
@@ -574,7 +585,7 @@ function orderLinesOf_(no) {
   const out = [];
   orderItems_(no).forEach(x => {
     const f = out.find(y => y.code === x.code);
-    if (f) f.qty += x.qty; else out.push({ code: x.code, name: x.name, qty: x.qty, price: x.price, date: x.date });
+    if (f) f.qty += x.qty; else out.push({ code: x.code, name: x.name, qty: x.qty, price: x.price, date: x.date, cost: x.cost, fixed: x.fixed });
   });
   return out;
 }
@@ -639,8 +650,14 @@ function editOrder(pin, d) {
     const is = sh_(SH.ITEMS);
     const at = orderItems_(o.no).map(x => x.row).sort((a, b) => a - b);
     const date = old.length && old[0].date instanceof Date ? old[0].date : o.date;
-    const rows = lines.map(l => [o.no, date, l.code, l.name, l.qty, l.price, round2_(l.qty * l.price)]);
-    rows.slice(0, at.length).forEach((r, i) => is.getRange(at[i], 1, 1, 7).setValues([r]));
+    // الصنف اللي كان في الأوردر بيفضل بتكلفته وقت البيع، والجديد بتكلفته دلوقتي
+    ensureItemCols_();
+    const costing = readCosting_();
+    const rows = lines.map(l => {
+      const was = old.find(x => x.code === l.code);
+      return [o.no, date, l.code, l.name, l.qty, l.price, round2_(l.qty * l.price)].concat(was && was.cost > 0 ? [was.cost, was.fixed] : costStamp_(l.p, costing));
+    });
+    rows.slice(0, at.length).forEach((r, i) => is.getRange(at[i], 1, 1, ITEM_COLS).setValues([r]));
     appendRows_(is, rows.slice(at.length));
     at.slice(rows.length).sort((a, b) => b - a).forEach(r => is.deleteRow(r));
 
@@ -1554,6 +1571,7 @@ function adminData_() {
     materials: readMaterials_().map(m => ({ code: m.code, name: m.name, type: m.type, unit: m.unit, qty: m.qty, price: m.price, delivery: m.delivery, waste: m.waste, ucost: m.ucost, stock: m.stock, min: m.min, group: m.group, link: m.link })),
     costing: readCosting_(),
     statuses: Object.values(STATUS),
+    expTypes: EXP_TYPES,
     stats: { todayCount, todaySales, low: products.filter(p => p.on && p.qty <= p.min).length },
     orders: orders.slice(0, 60),
     cancelled: cancelled.slice(0, 60),
@@ -1624,10 +1642,10 @@ function readCosting_() {
   if (!s) return out;
   const n = s.getLastRow() - 1;
   if (n < 1) return out;
-  s.getRange(2, 1, n, COST_HEADERS.length).getValues().forEach(r => {
+  s.getRange(2, 1, n, Math.min(COST_HEADERS.length, s.getMaxColumns())).getValues().forEach(r => {
     const code = String(r[0]).trim();
     if (!code) return;
-    (out[code] = out[code] || []).push({ type: String(r[2]), mat: String(r[3]).trim(), name: String(r[4]), qty: Number(r[5]) || 0, unit: String(r[6]), amount: Number(r[7]) || 0 });
+    (out[code] = out[code] || []).push({ type: String(r[2]), mat: String(r[3]).trim(), name: String(r[4]), qty: Number(r[5]) || 0, unit: String(r[6]), amount: Number(r[7]) || 0, fixed: String(r[8] || '').trim() });
   });
   return out;
 }
@@ -1643,8 +1661,10 @@ function costOf_(lines, mats) {
       const name = clean_(l.name, 60), amount = Number(l.amount);
       if (!name) throw new Error('اكتب اسم المصروف');
       if (!(amount >= 0) || !isFinite(amount)) throw new Error('مبلغ المصروف "' + name + '" لازم يكون رقم موجب');
+      const fixed = String(l.fixed || '').trim();
+      if (fixed && EXP_TYPES.indexOf(fixed) < 0) throw new Error('نوع المصروف "' + name + '" مش معروف');
       total += amount;
-      return { type, mat: '', name, qty: '', unit: '', amount: round2_(amount) };
+      return { type, mat: '', name, qty: '', unit: '', amount: round2_(amount), fixed };
     }
     if (type !== LINE_TYPE.RAW && type !== LINE_TYPE.PACK) throw new Error('نوع السطر مش معروف');
     const m = byCode[String(l.mat || '')];
@@ -1663,7 +1683,7 @@ function writeCosting_(code, pname, lines) {
   const s = ensureSheet_(SH_COSTING, COST_HEADERS);
   const n = s.getLastRow() - 1;
   const keep = n > 0 ? s.getRange(2, 1, n, COST_HEADERS.length).getValues().filter(r => String(r[0]).trim() && String(r[0]).trim() !== code) : [];
-  const rows = keep.concat(lines.map(l => [code, safe_(pname), l.type, l.mat, safe_(l.name), l.qty, l.unit, l.amount]));
+  const rows = keep.concat(lines.map(l => [code, safe_(pname), l.type, l.mat, safe_(l.name), l.qty, l.unit, l.amount, l.fixed || '']));
   if (n > 0) s.getRange(2, 1, n, COST_HEADERS.length).clearContent();
   if (rows.length) s.getRange(2, 1, rows.length, COST_HEADERS.length).setValues(rows);
 }
@@ -1959,6 +1979,256 @@ function saveCosting(pin, d) {
   return adminData_();
 }
 
+/* ================= المصروفات الثابتة ونتيجة الشهر (الأدمن) ================= */
+
+// نصيب الوحدة من كل نوع مصروفات حسب الحسبة: {مرتبات: 5, كهربا: 2}
+function fixedOf_(lines) {
+  const out = {};
+  (lines || []).forEach(l => { if (l.type === LINE_TYPE.EXP && l.fixed && l.amount) out[l.fixed] = round2_((out[l.fixed] || 0) + l.amount); });
+  return out;
+}
+const fixedText_ = f => Object.keys(f).map(k => k + ':' + f[k]).join('، ');
+function parseFixed_(s) {
+  const out = {};
+  String(s || '').split('،').forEach(x => { const [k, v] = x.split(':'); if (Number(v)) out[k.trim()] = Number(v); });
+  return out;
+}
+
+// [تكلفة الوحدة, منها مصروفات ثابتة] بتتحفظ مع بند الأوردر
+function costStamp_(p, costing) {
+  return p.cost > 0 ? [p.cost, fixedText_(fixedOf_(costing[p.code]))] : ['', ''];
+}
+
+function ensureItemCols_() { addHeaders_(sh_(SH.ITEMS), HEADERS[SH.ITEMS].concat(ITEM_COST_COLS)); }
+
+function checkMonth_(m) {
+  m = String(m || '').trim();
+  if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(m)) throw new Error('اختار الشهر صح');
+  return m;
+}
+function addMonth_(m, k) {
+  const t = Number(m.slice(0, 4)) * 12 + Number(m.slice(5)) - 1 + k;
+  return Math.floor(t / 12) + '-' + String(t % 12 + 1).padStart(2, '0');
+}
+// الشيت ممكن يحول "2027-01" لتاريخ
+const monthCell_ = v => (v instanceof Date ? dayKey_(v).slice(0, 7) : String(v || '').trim());
+
+function expAmount_(v, what) {
+  const n = round2_(Number(v));
+  if (v === '' || v == null || !isFinite(n) || !(n > 0) || n > 10000000) throw new Error(what || 'اكتب المبلغ صح');
+  return n;
+}
+
+// سطر لكل فترة: لما المبلغ يتعدل القديم بيتقفل ويتفتح سطر جديد بنفس الكود
+function readExpenses_() {
+  const s = SpreadsheetApp.getActive().getSheetByName(SH_EXP), n = s ? s.getLastRow() - 1 : 0;
+  if (n < 1) return [];
+  return s.getRange(2, 1, n, EXP_HEADERS.length).getValues().map((r, i) => ({
+    row: i + 2, code: String(r[0]).trim(), name: String(r[1]), type: String(r[2]),
+    varies: String(r[3]).trim() === '', amount: Number(r[3]) || 0, from: monthCell_(r[4]), to: monthCell_(r[5])
+  })).filter(x => x.code);
+}
+
+function readExpMoves_() {
+  const s = SpreadsheetApp.getActive().getSheetByName(SH_EXPM), n = s ? s.getLastRow() - 1 : 0;
+  if (n < 1) return [];
+  return s.getRange(2, 1, n, EXPM_HEADERS.length).getValues().map((r, i) => ({
+    row: i + 2, id: String(r[0]).trim(), date: dayKey_(r[1]), month: monthCell_(r[2]), code: String(r[3]).trim(),
+    kind: String(r[6]), amount: Number(r[7]) || 0, method: String(r[8]), note: String(r[9]), off: !!String(r[10]).trim()
+  })).filter(x => x.id && !x.off);
+}
+
+function appendText_(name, headers, row) {
+  const s = ensureSheet_(name, headers);
+  const r = s.getLastRow() + 1;
+  if (r > s.getMaxRows()) s.insertRowsAfter(s.getMaxRows(), 1);
+  // الشهر والكود نص علشان الشيت ما يحولهمش لتاريخ
+  headers.forEach((h, i) => { if (/شهر|الكود|رقم/.test(h) && h !== 'المبلغ الشهري') s.getRange(r, i + 1).setNumberFormat('@'); });
+  s.getRange(r, 1, 1, row.length).setValues([row]);
+}
+
+// بنود الشهر: المطلوب والمدفوع والباقي لكل بند
+function monthItems_(month) {
+  const moves = readExpMoves_().filter(x => x.month === month), all = readExpenses_();
+  return all.filter(x => x.from <= month && (!x.to || x.to >= month)).map(x => {
+    const mine = moves.filter(v => v.code === x.code), bill = mine.filter(v => v.kind === EXP_MOVE.BILL).pop();
+    const pays = mine.filter(v => v.kind === EXP_MOVE.PAY);
+    const missing = x.varies && !bill, due = x.varies ? (bill ? bill.amount : 0) : x.amount;
+    const paid = round2_(pays.reduce((t, v) => t + v.amount, 0));
+    return { code: x.code, name: x.name, type: x.type, varies: x.varies, missing, due, paid, left: round2_(due - paid),
+      last: all.some(v => v.code === x.code && v.from > x.from) ? '' : x.to, // آخر شهر ليه لو اتوقف
+      pays: pays.map(v => ({ id: v.id, date: v.date, amount: v.amount, method: v.method, note: v.note })) };
+  });
+}
+
+function monthItem_(month, code) {
+  const it = monthItems_(month).find(x => x.code === String(code));
+  if (!it) throw new Error('البند ده مش موجود في الشهر ده');
+  return it;
+}
+
+function expensesView_(month) {
+  const items = monthItems_(month);
+  const sum = k => round2_(items.reduce((t, x) => t + x[k], 0));
+  return { month, thisMonth: today_().slice(0, 7), types: EXP_TYPES, methods: PAY_METHODS, items,
+    totals: { due: sum('due'), paid: sum('paid'), left: sum('left') }, result: monthResult_(month, items) };
+}
+
+// نتيجة الشهر: الأوردرات اللي اتسلمت حسب يوم تسجيلها، من غير التوصيل، والخصم متوزع على البنود
+function monthResult_(month, items) {
+  const costing = readCosting_(), prods = {}, done = {}, got = {}, noCost = {};
+  readProducts_().forEach(p => { prods[p.code] = { cost: p.cost, fixed: fixedOf_(costing[p.code]) }; });
+  const r = { orders: 0, openOrders: 0, units: 0, sales: 0, itemsProfit: 0, uncosted: 0, waste: 0 };
+  readOrders_().forEach(o => {
+    if (dayKey_(o.date).slice(0, 7) !== month || o.status === STATUS.CANCEL) return;
+    if (o.status !== STATUS.DONE) { r.openOrders++; return; }
+    r.orders++;
+    done[o.no] = o.sub > 0 ? 1 - o.discount / o.sub : 1;
+  });
+  readItems_().forEach(x => {
+    if (!(x.no in done)) return;
+    const net = x.qty * x.price * done[x.no], now = prods[x.code] || { cost: 0, fixed: {} };
+    r.units += x.qty; r.sales += net;
+    const cost = x.cost || now.cost, fixed = x.cost ? parseFixed_(x.fixed) : now.fixed;
+    if (!(cost > 0)) { r.uncosted += net; noCost[x.name] = true; return; }
+    r.itemsProfit += net - x.qty * cost;
+    Object.keys(fixed).forEach(k => { got[k] = (got[k] || 0) + x.qty * fixed[k]; });
+  });
+  const m = sh_(SH.MOVES), mn = m.getLastRow() - 1;
+  if (mn > 0) m.getRange(2, 1, mn, 6).getValues().forEach(v => {
+    if (v[3] !== 'هالك' || dayKey_(v[0]).slice(0, 7) !== month) return;
+    // نصيب المصروفات جوه تكلفة الهالك بيتشال، لأنه بيتخصم مع المصروفات نفسها
+    const f = (prods[String(v[1])] || { fixed: {} }).fixed, share = Object.keys(f).reduce((t, k) => t + f[k], 0);
+    r.waste += Math.abs(Number(v[4]) || 0) * Math.max(0, (Number(v[5]) || 0) - share);
+  });
+  r.types = EXP_TYPES.map(type => {
+    const mine = items.filter(x => x.type === type), missing = mine.some(x => x.missing);
+    const collected = round2_(got[type] || 0), actual = round2_(mine.reduce((t, x) => t + x.due, 0));
+    // نوع مش متسجل أو فاتورته ناقصة: اللي اتجمع له مش مكسب زيادة
+    const left = round2_(actual - collected);
+    return { type, collected, actual, left: !mine.length || missing ? Math.max(0, left) : left, missing };
+  }).filter(x => x.collected || x.actual || x.missing);
+  ['units', 'sales', 'itemsProfit', 'uncosted', 'waste'].forEach(k => { r[k] = round2_(r[k]); });
+  r.uncovered = round2_(r.types.reduce((t, x) => t + x.left, 0));
+  r.net = round2_(r.itemsProfit - r.waste - r.uncovered);
+  r.uncostedNames = Object.keys(noCost);
+  r.complete = !r.uncostedNames.length && !r.types.some(x => x.missing);
+  return r;
+}
+
+function getExpenses(pin, month) {
+  checkAdmin_(pin);
+  return expensesView_(checkMonth_(month));
+}
+
+// d: {code?, name, type, amount, varies}. الجديد بيبدأ من الشهر المعروض. تعديل المبلغ بيبدأ من الشهر الحالي
+function saveExpense(pin, month, d) {
+  checkAdmin_(pin);
+  month = checkMonth_(month); d = d || {};
+  const name = clean_(d.name, 60);
+  if (!name) throw new Error('اكتب الاسم');
+  withLock_(() => {
+    const all = readExpenses_();
+    const cur = all.filter(x => x.code === String(d.code || '')).sort((a, b) => (a.from < b.from ? -1 : 1)).pop();
+    if (d.code && !cur) throw new Error('البند ده مش موجود');
+    const type = cur ? cur.type : String(d.type || '');
+    if (EXP_TYPES.indexOf(type) < 0) throw new Error('اختار النوع');
+    const start = cur ? cur.from : month;
+    if (all.some(x => x.code !== String(d.code || '') && x.name === name && x.type === type && (!x.to || (x.to >= x.from && x.to >= start)))) throw new Error('فيه بند تاني بنفس الاسم');
+    const now = new Date();
+    if (!cur) {
+      const amount = d.varies ? '' : expAmount_(d.amount);
+      appendText_(SH_EXP, EXP_HEADERS, ['E' + String(nextNumber_('EXPENSE_NO', 0)).padStart(3, '0'), safe_(name), type, amount, month, '', now]);
+      return;
+    }
+    const s = sh_(SH_EXP), amount = cur.varies ? '' : expAmount_(d.amount);
+    const eff = cur.from > today_().slice(0, 7) ? cur.from : today_().slice(0, 7);
+    if (!cur.varies && amount !== cur.amount) {
+      if (cur.to && cur.to < eff) throw new Error('البند ده متوقف');
+      const paid = readExpMoves_().filter(x => x.code === cur.code && x.month >= eff && x.kind === EXP_MOVE.PAY);
+      const by = {};
+      paid.forEach(x => { by[x.month] = (by[x.month] || 0) + x.amount; });
+      const most = Math.max(0, ...Object.values(by));
+      if (amount < most) throw new Error('المبلغ أقل من اللي اتدفع (' + round2_(most) + ' ج)');
+      if (cur.from === eff) s.getRange(cur.row, 4).setValue(amount);
+      else {
+        s.getRange(cur.row, 6).setNumberFormat('@').setValue(addMonth_(eff, -1));
+        appendText_(SH_EXP, EXP_HEADERS, [cur.code, safe_(name), type, amount, eff, cur.to, now]);
+      }
+    }
+    all.filter(x => x.code === cur.code).forEach(x => { s.getRange(x.row, 2).setValue(safe_(name)); s.getRange(x.row, 7).setValue(now); });
+  });
+  return expensesView_(month);
+}
+
+// last: آخر شهر البند يتحسب فيه (الشهر الحالي أو اللي قبله)
+function stopExpense(pin, month, code, last) {
+  checkAdmin_(pin);
+  month = checkMonth_(month); last = checkMonth_(last);
+  withLock_(() => {
+    const cur = readExpenses_().filter(x => x.code === String(code)).sort((a, b) => (a.from < b.from ? -1 : 1)).pop();
+    if (!cur) throw new Error('البند ده مش موجود');
+    if (last < addMonth_(today_().slice(0, 7), -1)) throw new Error('الشهر ده فات، الإيقاف من الشهر الحالي');
+    if (readExpMoves_().some(x => x.code === cur.code && x.month > last)) throw new Error('فيه دفعات أو فاتورة متسجلة بعد الشهر ده. الغيها الأول');
+    sh_(SH_EXP).getRange(cur.row, 6).setNumberFormat('@').setValue(last);
+  });
+  return expensesView_(month);
+}
+
+function addExpMove_(month, it, kind, amount, method, note, date) {
+  appendText_(SH_EXPM, EXPM_HEADERS, ['V' + String(nextNumber_('EXP_MOVE_NO', 0)).padStart(4, '0'), date || new Date(), month, it.code, safe_(it.name), it.type, kind, amount, method, safe_(clean_(note, 100)), '']);
+}
+
+function payExpenseRow_(month, it, d) {
+  const amount = expAmount_(d.amount);
+  if (PAY_METHODS.indexOf(d.method) < 0) throw new Error('اختار طريقة الدفع');
+  const date = d.date ? parseDate_(d.date) : new Date();
+  if (!date || (d.date && dayKey_(date) !== String(d.date)) || dayKey_(date) > today_()) throw new Error('اختار التاريخ صح');
+  if (amount > it.left) throw new Error('المبلغ أكبر من الباقي (' + it.left + ' ج)');
+  return () => addExpMove_(month, it, EXP_MOVE.PAY, amount, d.method, d.note, date);
+}
+
+// d: {code, amount, method, note, date}
+function payExpense(pin, month, d) {
+  checkAdmin_(pin);
+  month = checkMonth_(month); d = d || {};
+  withLock_(() => {
+    const it = monthItem_(month, d.code);
+    if (it.missing) throw new Error('اكتب الفاتورة الأول');
+    payExpenseRow_(month, it, d)();
+  });
+  return expensesView_(month);
+}
+
+// فاتورة البند اللي مبلغه بيتغير. آخر فاتورة هي اللي بتتحسب. paid: اتدفعت كلها كمان
+function setExpenseBill(pin, month, d) {
+  checkAdmin_(pin);
+  month = checkMonth_(month); d = d || {};
+  withLock_(() => {
+    const it = monthItem_(month, d.code);
+    if (!it.varies) throw new Error('البند ده مبلغه ثابت');
+    const amount = expAmount_(d.amount);
+    if (amount < it.paid) throw new Error('الفاتورة أقل من اللي اتدفع (' + it.paid + ' ج)');
+    const left = round2_(amount - it.paid);
+    const pay = d.paid && left > 0 ? payExpenseRow_(month, Object.assign({}, it, { left }), Object.assign({}, d, { amount: left })) : null;
+    addExpMove_(month, it, EXP_MOVE.BILL, amount, '', d.note);
+    if (pay) pay();
+  });
+  return expensesView_(month);
+}
+
+// الدفعة الغلط: بيتعلم عليها "اتلغت" وما بتتمسحش من الشيت
+function cancelExpenseMove(pin, month, id) {
+  checkAdmin_(pin);
+  month = checkMonth_(month);
+  withLock_(() => {
+    const x = readExpMoves_().find(v => v.id === String(id) && v.month === month && v.kind === EXP_MOVE.PAY);
+    if (!x) throw new Error('الدفعة مش موجودة');
+    sh_(SH_EXPM).getRange(x.row, 11).setValue(EXP_MOVE.VOID + ' ' + fmtDue_(new Date()));
+  });
+  return expensesView_(month);
+}
+
 /* ============================== الخصم ============================== */
 
 // lines: [{code, name, qty, price, cost}]. الخصم على قيمة الأصناف بس ومقرب لأقرب جنيه
@@ -1991,12 +2261,16 @@ function appendRows_(s, rows) {
   s.getRange(start, 1, rows.length, rows[0].length).setValues(rows);
 }
 
-// بنود أوردر من شيت "بنود الأوردرات"
-function orderItems_(no) {
+// كل بنود الأوردرات. cost = 0 لو التكلفة ما اتحفظتش وقت البيع
+function readItems_() {
   const s = sh_(SH.ITEMS), n = s.getLastRow() - 1;
   if (n < 1) return [];
-  return s.getRange(2, 1, n, 7).getValues().map((r, i) => ({ row: i + 2, no: Number(r[0]), date: r[1], code: String(r[2]), name: String(r[3]), qty: Number(r[4]) || 0, price: Number(r[5]) || 0 }))
-    .filter(x => x.no === Number(no));
+  return s.getRange(2, 1, n, Math.min(ITEM_COLS, s.getMaxColumns())).getValues().map((r, i) => ({ row: i + 2, no: Number(r[0]), date: r[1], code: String(r[2]), name: String(r[3]), qty: Number(r[4]) || 0, price: Number(r[5]) || 0, cost: Number(r[7]) || 0, fixed: String(r[8] || '') }));
+}
+
+// بنود أوردر من شيت "بنود الأوردرات"
+function orderItems_(no) {
+  return readItems_().filter(x => x.no === Number(no));
 }
 
 // items: [{code, qty}]. السعر الأصلي للأصناف اللي كانت في الأوردر، والسعر الحالي للجديد

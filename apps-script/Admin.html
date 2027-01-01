@@ -78,6 +78,12 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 .x{border:none;background:none;color:var(--red);font-size:18px;cursor:pointer;padding:0 4px}
 .tot{background:var(--blush);border-radius:10px;padding:9px 11px;margin-top:12px;font-size:14px}
 .tot b{font-size:16px}
+.mnav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.mnav b{font-size:16px}
+.etab{width:100%;border-collapse:collapse;font-size:13px}
+.etab th,.etab td{text-align:right;padding:7px 4px;border-bottom:1px solid var(--line)}
+.etab th{color:var(--muted);font-weight:600}
+.etab tr.t td{font-weight:700;border-bottom:none}
 .ibox{margin-top:8px;padding:10px;border-radius:10px;background:var(--cream);border:1px solid var(--line)}
 </style>
 </head>
@@ -119,6 +125,7 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
       <button data-k="mat"><span class="i">🥕</span>الخامات</button>
       <button data-k="pack"><span class="i">🫙</span>التغليف</button>
       <button data-k="cost"><span class="i">🧮</span>التكاليف</button>
+      <button data-k="exp"><span class="i">💼</span>المصروفات</button>
     </div>
     <div class="card" id="panel"><p class="sub" style="text-align:center;margin:12px 0">اختار عملية من فوق</p></div>
   </div>
@@ -556,6 +563,138 @@ function packForm(kind, m) {
   };
 }
 
+/* ---------------- المصروفات الثابتة ونتيجة الشهر ---------------- */
+let X = null, XM = '';
+const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+const TICON = { 'إيجار': '🏠', 'كهربا': '💡', 'مرتبات': '👩‍🍳', 'أخرى': '📎' };
+const mName = m => MONTHS[Number(m.slice(5)) - 1] + ' ' + m.slice(0, 4);
+const mAdd = (m, k) => { const t = Number(m.slice(0, 4)) * 12 + Number(m.slice(5)) - 1 + k; return Math.floor(t / 12) + '-' + String(t % 12 + 1).padStart(2, '0'); };
+const cairoDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const egp = n => '<bdi dir="ltr">' + (n < 0 ? '−' : '') + Math.abs(Number(n) || 0).toLocaleString('en') + '</bdi>';
+
+async function runX(fn, args, okMsg) {
+  if (busy) return false;
+  busy = true;
+  P().querySelectorAll('button').forEach(b => { b.disabled = true; });
+  try {
+    X = await call(fn, pin(), XM, ...(args || []));
+    if (okMsg) toast(okMsg, true);
+    return true;
+  } catch (e) {
+    if (/BAD_PIN|LOCKED|NO_PIN/.test(rawErr(e))) { store.del(K_PIN); showLogin(errText(e)); }
+    else toast(errText(e), false);
+    return false;
+  } finally {
+    busy = false;
+    P().querySelectorAll('button').forEach(b => { b.disabled = false; });
+  }
+}
+async function goMonth(m) {
+  if (busy) { if (!X) setTimeout(() => { if (current === 'exp' && !X) goMonth(m); }, 400); return; }
+  const was = XM;
+  XM = m;
+  if (await runX('getExpenses')) { if (current === 'exp') paintExp(); }
+  else { XM = was; if (current === 'exp' && !X) P().innerHTML = '<p class="sub" style="text-align:center">ما اتحمّلتش. دوس تحديث</p>'; }
+}
+
+function expItem(x) {
+  const live = XM >= X.thisMonth;
+  return '<div class="ord"><div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><div><b>' + esc(x.name) + '</b>' +
+    (x.last ? ' <span class="pill off">آخر شهر ' + esc(mName(x.last)) + '</span>' : '') +
+    '<div class="sub">' + (x.missing ? '⚠️ الفاتورة لسه ما اتكتبتش' : x.left > 0 ? (x.paid > 0 ? 'اتدفع ' + egp(x.paid) + ' · ' : '') + '<b style="color:var(--red)">باقي ' + egp(x.left) + ' ج</b>' : '✅ اتدفع كله') + '</div></div>' +
+    '<b>' + (x.missing ? '؟' : egp(x.due) + ' ج') + '</b></div>' +
+    x.pays.map(p => '<div class="sub" style="display:flex;justify-content:space-between;align-items:center"><span>' + dmy(p.date) + ' · ' + egp(p.amount) + ' ج · <bdi>' + esc(p.method) + '</bdi>' + (p.note ? ' · ' + esc(p.note) : '') + '</span><button class="x" aria-label="إلغاء الدفعة" data-xv="' + esc(p.id) + '" data-xt="' + esc(p.amount + ' ج لـ ' + x.name) + '">✖</button></div>').join('') +
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">' +
+    (x.varies ? '<button class="btn ' + (x.missing ? 'pri' : 'sec') + ' sm" data-xf="bill" data-xc="' + esc(x.code) + '">' + (x.missing ? '🧾 اكتب الفاتورة' : '🧾 تعديل الفاتورة') + '</button>' : '') +
+    (!x.missing && x.left > 0 ? '<button class="btn pri sm" data-xf="pay" data-xc="' + esc(x.code) + '">💵 سجل دفعة</button>' : '') +
+    (live ? '<button class="btn sec sm" data-xf="edit" data-xc="' + esc(x.code) + '">تعديل</button>' + (x.last ? '' : '<button class="btn sec sm" data-xf="stop" data-xc="' + esc(x.code) + '">إيقاف</button>') : '') +
+    '</div><div class="xf"></div></div>';
+}
+
+function expResult() {
+  const r = X.result, row = (k, v, st) => '<div class="row"><span>' + k + '</span><b' + (st ? ' style="' + st + '"' : '') + '>' + v + ' ج</b></div>';
+  const sum = k => r2(r.types.reduce((t, x) => t + x[k], 0));
+  const notes = [];
+  if (r.uncosted || r.uncostedNames.length) notes.push('مبيعات من غير تكلفة: ' + egp(r.uncosted) + ' ج، مش داخلة في المكسب (' + r.uncostedNames.map(esc).join('، ') + '). سجّل تكلفتها من 🧮 التكاليف.');
+  X.items.filter(x => x.missing).forEach(x => notes.push('فاتورة ' + esc(x.name) + ' لسه ما اتكتبتش.'));
+  const now = XM === X.thisMonth;
+  return '<p class="title" style="margin-top:16px">🧮 اتجمع من الأصناف كام؟</p>' +
+    (r.types.length ? '<table class="etab"><tr><th>النوع</th><th>اتجمع</th><th>الفعلي</th><th>الباقي</th></tr>' +
+      r.types.map(x => '<tr><td>' + esc(x.type) + '</td><td>' + egp(x.collected) + '</td><td>' + (x.missing ? egp(x.actual) + ' ⚠️' : egp(x.actual)) + '</td><td>' + egp(x.left) + '</td></tr>').join('') +
+      '<tr class="t"><td>الإجمالي</td><td>' + egp(sum('collected')) + '</td><td>' + egp(sum('actual')) + '</td><td>' + egp(r.uncovered) + '</td></tr></table>' : '<p class="sub">لسه مفيش مصروفات ولا مبيعات في الشهر ده.</p>') +
+    (r.units > 0 && sum('actual') > 0 ? '<div class="sub" style="margin-top:6px">اتباع ' + egp(r.units) + ' قطعة' + (now ? ' لحد دلوقتي' : '') + '، يعني كل قطعة عليها ' + egp(r2(sum('actual') / r.units)) + ' ج مصروفات. اللي اتجمع ' + egp(r2(sum('collected') / r.units)) + ' ج في المتوسط.</div>' : '') +
+    '<p class="title" style="margin-top:16px">📊 نتيجة ' + esc(mName(XM)) + '</p>' +
+    row('مبيعات اتسلمت (' + egp(r.orders) + ' أوردر)', egp(r.sales)) +
+    row('مكسب الأصناف بعد تكلفتها', egp(r.itemsProfit)) +
+    row('− هالك', egp(r.waste)) +
+    row(r.uncovered < 0 ? '+ زيادة اتجمعت عن المصروفات' : '− مصروفات الأصناف ما غطتهاش', egp(Math.abs(r.uncovered))) +
+    '<div class="hint ' + (r.net >= 0 ? (r.complete ? 'h-ok' : 'h-warn') : 'h-bad') + '" style="font-size:15px"><b>' + (r.net >= 0 ? '✅ مكسب ' : '🔻 خسارة ') + egp(Math.abs(r.net)) + ' ج</b>' + (r.complete ? '' : ' · لسه مش كاملة') +
+    (r.net < 0 && now ? '<br>محتاج تكسب كمان ' + egp(-r.net) + ' ج علشان تغطي الشهر.' : '') + '</div>' +
+    (notes.length ? '<div class="hint h-warn">' + notes.map(n => '⚠️ ' + n).join('<br>') + '</div>' : '') +
+    '<div class="sub" style="margin-top:8px">حسب يوم تسجيل الأوردر، واللي اتسلم بس' + (r.openOrders ? ' (فيه ' + r.openOrders + ' أوردر لسه ما اتسلمش)' : '') + '. من غير رسوم التوصيل وفرق الجرد. المرتبات والإيجار محسوبين للشهر كله حتى لو لسه ما اتدفعوش.</div>';
+}
+
+// أنواع الفورم: new بند جديد · edit · pay دفعة · bill فاتورة · stop إيقاف
+function expForm(box, kind, x, type) {
+  P().querySelectorAll('.xf').forEach(b => { b.innerHTML = ''; });
+  const money = (label, v) => '<div><label>' + label + '</label><input class="fa" type="number" inputmode="decimal" step="any" value="' + (v === undefined ? '' : v) + '"></div>';
+  const method = '<div><label>الطريقة</label><select class="fm">' + X.methods.map(m => '<option>' + esc(m) + '</option>').join('') + '</select></div>';
+  const date = '<div><label>التاريخ</label><input class="fd" type="date" value="' + cairoDay() + '" max="' + cairoDay() + '"></div>';
+  const isPay = type === 'مرتبات';
+  const body = {
+    new: () => (isPay ? '' : '<label>النوع</label><select class="ft">' + X.types.filter(t => t !== 'مرتبات').map(t => '<option' + (t === type ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>') +
+      '<div class="two"><div><label>' + (isPay ? 'اسم الموظف' : 'الاسم') + '</label><input class="fn" maxlength="60" placeholder="' + (isPay ? '' : 'إيجار المحل') + '"></div>' + money(isPay ? 'المرتب في الشهر' : 'المبلغ في الشهر') + '</div>' +
+      (isPay ? '' : '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" class="fv" style="width:auto"> المبلغ بيتغير كل شهر (زي فاتورة الكهربا)</label>') +
+      '<div class="sub" style="margin-top:6px">هيتحسب من ' + esc(mName(XM)) + ' وكل شهر بعده.</div>',
+    edit: () => '<div class="two"><div><label>الاسم</label><input class="fn" maxlength="60" value="' + esc(x.name) + '"></div>' + (x.varies ? '' : money('المبلغ في الشهر', x.due)) + '</div>' +
+      (x.varies ? '' : '<div class="sub" style="margin-top:6px">المبلغ الجديد من ' + esc(mName(X.thisMonth)) + '. الشهور اللي قبله زي ما هي.</div>'),
+    pay: () => '<div class="two">' + money('المبلغ', x.left) + method + '</div><div class="two">' + date + '<div><label>ملاحظة</label><input class="fo" maxlength="100" placeholder="سلفة"></div></div>',
+    bill: () => '<div class="two">' + money('قيمة فاتورة ' + esc(mName(XM)), x.missing ? '' : x.due) + '</div><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" class="fp" style="width:auto"> اتدفعت خلاص</label><div class="two fpb hide">' + method + date + '</div>',
+    stop: () => '<label>إيقاف ' + esc(x.name) + '</label><select class="fl"><option value="' + X.thisMonth + '">' + esc(mName(X.thisMonth)) + ' آخر شهر يتحسب</option><option value="' + mAdd(X.thisMonth, -1) + '">مش محسوب من أول ' + esc(mName(X.thisMonth)) + '</option></select>'
+  }[kind]();
+  box.innerHTML = '<div class="ibox">' + body + '<div class="two" style="margin-top:12px"><div><button class="btn pri sm fs" style="width:100%">' + (kind === 'stop' ? 'تأكيد الإيقاف' : 'حفظ') + '</button></div><div><button class="btn sec sm fb" style="width:100%">رجوع</button></div></div></div>';
+  const q = c => box.querySelector(c), val = c => (q(c) ? q(c).value.trim() : '');
+  if (q('.fv')) {
+    const sync = () => { q('.fa').disabled = q('.fv').checked; if (q('.fv').checked) q('.fa').value = ''; };
+    q('.fv').onchange = sync;
+    q('.ft').onchange = () => { q('.fv').checked = q('.ft').value === 'كهربا'; sync(); };
+    q('.ft').onchange();
+  }
+  if (q('.fp')) q('.fp').onchange = () => q('.fpb').classList.toggle('hide', !q('.fp').checked);
+  q('.fb').onclick = () => { box.innerHTML = ''; };
+  q('.fs').onclick = async () => {
+    const amount = val('.fa'), varies = kind === 'new' ? !!(q('.fv') && q('.fv').checked) : !!(x && x.varies);
+    if (q('.fn') && !val('.fn')) return toast('اكتب الاسم', false);
+    if (q('.fa') && !(kind === 'new' && varies) && !(Number(amount) > 0)) return toast('اكتب المبلغ', false);
+    const ok = kind === 'new' ? await runX('saveExpense', [{ name: val('.fn'), type: isPay ? type : val('.ft'), amount, varies }], 'اتضاف ' + val('.fn'))
+      : kind === 'edit' ? await runX('saveExpense', [{ code: x.code, name: val('.fn'), amount }], 'اتعدّل ' + val('.fn'))
+      : kind === 'pay' ? await runX('payExpense', [{ code: x.code, amount, method: val('.fm'), date: val('.fd'), note: val('.fo') }], 'اتسجلت الدفعة')
+      : kind === 'bill' ? await runX('setExpenseBill', [{ code: x.code, amount, paid: q('.fp').checked, method: val('.fm'), date: val('.fd') }], 'اتسجلت الفاتورة')
+      : await runX('stopExpense', [x.code, val('.fl')], 'اتوقف ' + x.name);
+    if (ok) paintExp();
+  };
+  box.scrollIntoView({ block: 'nearest' });
+}
+
+function paintExp() {
+  const t = X.totals, groups = X.types.filter(k => X.items.some(x => x.type === k));
+  P().innerHTML = '<div class="mnav"><button class="btn sec sm" id="xpv">▶ اللي قبله</button><b>' + esc(mName(XM)) + '</b><button class="btn sec sm" id="xnx">اللي بعده ◀</button></div>' +
+    '<div class="stats"><div class="stat"><b>' + egp(t.due) + '</b><span>مصروفات الشهر</span></div><div class="stat"><b>' + egp(t.paid) + '</b><span>اتدفع</span></div><div class="stat"><b' + (t.left > 0 ? ' style="color:var(--red)"' : '') + '>' + egp(t.left) + '</b><span>الباقي</span></div></div>' +
+    (groups.length ? groups.map(k => '<div class="sec-h"><span>' + (TICON[k] || '') + ' ' + esc(k) + '</span><span class="sub">' + egp(r2(X.items.filter(x => x.type === k).reduce((s, x) => s + x.due, 0))) + ' ج</span></div>' + X.items.filter(x => x.type === k).map(expItem).join('')).join('')
+      : '<p class="sub" style="text-align:center">لسه مفيش مصروفات ثابتة في الشهر ده.</p>') +
+    '<div class="two" style="margin-top:8px"><div><button class="btn sec sm" id="xne" style="width:100%">➕ مصروف ثابت</button></div><div><button class="btn sec sm" id="xnw" style="width:100%">➕ موظف</button></div></div><div class="xf" id="xnf"></div>' +
+    expResult();
+  $('xpv').onclick = () => goMonth(mAdd(XM, -1));
+  $('xnx').onclick = () => goMonth(mAdd(XM, 1));
+  $('xne').onclick = () => expForm($('xnf'), 'new', null, 'إيجار');
+  $('xnw').onclick = () => expForm($('xnf'), 'new', null, 'مرتبات');
+  P().querySelectorAll('[data-xf]').forEach(b => b.onclick = () => expForm(b.closest('.ord').querySelector('.xf'), b.dataset.xf, X.items.find(x => x.code === b.dataset.xc)));
+  P().querySelectorAll('[data-xv]').forEach(b => b.onclick = async () => {
+    if (!confirm('تلغي دفعة ' + b.dataset.xt + '؟')) return;
+    if (await runX('cancelExpenseMove', [b.dataset.xv], 'الدفعة اتلغت')) paintExp();
+  });
+}
+
 function hint(el, cls, html) { el.className = 'hint ' + cls; el.innerHTML = html; el.classList.remove('hide'); }
 
 function open(k) {
@@ -834,7 +973,7 @@ const V = {
   // حسبة صنف موجود (code) أو صنف جديد (null)
   calc(code) {
     const p = code ? byCode(code) : null, isNew = !p;
-    const C = { lines: costingOf(code).map(l => ({ type: l.type, mat: l.mat, name: l.name, qty: l.qty, amount: l.type === EXP ? l.amount : '' })) };
+    const C = { lines: costingOf(code).map(l => ({ type: l.type, mat: l.mat, name: l.name, qty: l.qty, amount: l.type === EXP ? l.amount : '', fixed: l.fixed || '' })) };
     let touched = !isNew;
     const c0 = cats()[0];
     P().innerHTML = '<p class="title">' + (isNew ? 'صنف جديد' : '🧮 حسبة: ' + esc(p.name)) + '</p>' +
@@ -844,7 +983,7 @@ const V = {
         '<div><label>حد التنبيه</label><input id="cmi" type="number" inputmode="decimal" value="5"></div></div>'
         : '<p class="sub" style="margin:0">كل الكميات للوحدة الواحدة اللي بتتباع (' + esc(p.unit) + ').</p>') +
       '<div class="sec-h"><span>الخامات</span><button class="btn sec sm" data-add="' + RAW + '">➕ خامة</button></div><div id="L' + RAW + '"></div>' +
-      '<div class="sec-h"><span>مصاريف التجهيز</span><button class="btn sec sm" data-add="' + EXP + '">➕ مصروف</button></div><div id="L' + EXP + '"></div>' +
+      '<div class="sec-h"><span>مصاريف التجهيز</span><button class="btn sec sm" data-add="' + EXP + '">➕ مصروف</button></div><p class="sub" style="margin:0">العمالة والكهربا والإيجار: اختار نوعهم علشان يتجمعوا في شاشة المصروفات. التوابل وغيرها سيبها "عادي".</p><div id="L' + EXP + '"></div>' +
       '<div class="sec-h"><span>التغليف</span><button class="btn sec sm" data-add="' + PACK + '">➕ تغليف</button></div><div id="L' + PACK + '"></div>' +
       '<div id="cman" class="hide"><label>سعر الشرا (من غير حسبة)</label><input id="ck" type="number" inputmode="decimal"></div>' +
       '<div class="tot" id="ctot"></div>' +
@@ -858,8 +997,9 @@ const V = {
       [RAW, EXP, PACK].forEach(t => {
         const box = $('L' + t), list = C.lines.map((l, i) => [l, i]).filter(x => x[0].type === t);
         box.innerHTML = list.length ? list.map(([l, i]) => t === EXP
-          ? '<div class="cl"><input data-i="' + i + '" data-f="name" placeholder="توابل، عمالة، كهربا" value="' + esc(l.name || '') + '" style="flex:2">' +
-            '<input data-i="' + i + '" data-f="amount" type="number" inputmode="decimal" placeholder="ج" value="' + esc(l.amount) + '" style="flex:1"><span class="c" data-c="' + i + '"></span><button class="x" data-x="' + i + '">✖</button></div>'
+          ? '<div class="cl"><input data-i="' + i + '" data-f="name" placeholder="توابل، عمالة، كهربا" value="' + esc(l.name || '') + '" style="flex:2;min-width:0">' +
+            '<select data-i="' + i + '" data-f="fixed" title="بند المصروفات" style="flex:1.7;min-width:0"><option value="">عادي</option>' + (D.expTypes || []).map(x => '<option' + (x === l.fixed ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select>' +
+            '<input data-i="' + i + '" data-f="amount" type="number" inputmode="decimal" placeholder="ج" value="' + esc(l.amount) + '" style="flex:1;min-width:0"><button class="x" data-x="' + i + '">✖</button></div>'
           : '<div class="cl"><select data-i="' + i + '" data-f="mat" style="flex:2">' + mats(t).map(m => '<option value="' + esc(m.code) + '"' + (m.code === l.mat ? ' selected' : '') + '>' + esc(m.name) + ' (' + m.ucost + ' ج/' + esc(m.unit) + ')</option>').join('') + '</select>' +
             '<input data-i="' + i + '" data-f="qty" type="number" inputmode="decimal" step="any" placeholder="كمية" value="' + esc(l.qty) + '" style="flex:1"><span class="c" data-c="' + i + '"></span><button class="x" data-x="' + i + '">✖</button></div>').join('')
           : '<p class="sub" style="margin:4px 0">مفيش</p>';
@@ -883,7 +1023,7 @@ const V = {
     P().querySelectorAll('[data-add]').forEach(b => b.onclick = () => {
       const t = b.dataset.add;
       if (t !== EXP && !mats(t).length) return toast(t === RAW ? 'سجّل خامة الأول من شاشة الخامات' : 'سجّل تغليف الأول من شاشة التغليف', false);
-      C.lines.push(t === EXP ? { type: t, name: '', amount: '' } : { type: t, mat: mats(t)[0].code, qty: t === PACK ? 1 : '' });
+      C.lines.push(t === EXP ? { type: t, name: '', amount: '', fixed: '' } : { type: t, mat: mats(t)[0].code, qty: t === PACK ? 1 : '' });
       paint();
     });
     $('cm').oninput = totals;
@@ -891,7 +1031,7 @@ const V = {
     if (isNew) { $('ck').oninput = totals; $('cc').onchange = () => { $('cm').value = D.margins[$('cc').value]; totals(); }; }
     $('back').onclick = () => V.cost();
     $('sv').onclick = async () => {
-      const d = { margin: num($('cm').value), price: num($('cp').value), lines: C.lines.map(l => (l.type === EXP ? { type: EXP, name: l.name, amount: num(l.amount) } : { type: l.type, mat: l.mat, qty: num(l.qty) })) };
+      const d = { margin: num($('cm').value), price: num($('cp').value), lines: C.lines.map(l => (l.type === EXP ? { type: EXP, name: l.name, amount: num(l.amount), fixed: l.fixed } : { type: l.type, mat: l.mat, qty: num(l.qty) })) };
       if (isNew) {
         d.new = { name: $('cn').value.trim(), cat: $('cc').value, unit: $('cu').value, min: num($('cmi').value) };
         if (!d.new.name) return toast('اكتب اسم الصنف', false);
@@ -901,6 +1041,13 @@ const V = {
       if (await run('saveCosting', [d], isNew ? 'اتضاف ' + d.new.name + '. سجّل استلام عشان تزود الكمية' : 'اتحفظت حسبة ' + p.name)) V.cost();
     };
     paint();
+  },
+
+  /* ---------------- المصروفات ---------------- */
+  exp() {
+    X = null;
+    P().innerHTML = '<p class="loading">بيحمّل…</p>';
+    goMonth(XM || cairoDay().slice(0, 7));
   },
 
   /* ---------------- النواقص ---------------- */

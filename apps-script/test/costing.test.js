@@ -84,7 +84,7 @@ test('costing saves lines, cost, margin and price for an existing product', () =
   assert.strictEqual(p.price, 40);
   const rows = env.sheet(COSTING).rows();
   assert.strictEqual(rows.length, 4);
-  assert.deepStrictEqual(rows[0], ['P001', 'كوسة', 'خامة', mat(env, 'جزر').code, 'جزر', 0.25, 'كيلو', 5.75]);
+  assert.deepStrictEqual(rows[0].slice(0, 8), ['P001', 'كوسة', 'خامة', mat(env, 'جزر').code, 'جزر', 0.25, 'كيلو', 5.75]);
   assert.deepStrictEqual(rows[1].slice(2, 8), ['مصروف', '', 'توابل وخل', '', '', 3]);
   assert.strictEqual(d.costing.P001.length, 4);
   assert.ok(env.sheet('سجل الأسعار').rows().some(r => r[1] === 'P001' && r[3] === 100 && r[4] === 40));

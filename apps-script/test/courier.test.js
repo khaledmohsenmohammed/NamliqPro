@@ -132,7 +132,9 @@ test('delivered: staff cannot pay, and the admin keeps seeing it until it is pai
   env.ship();
   env.g.staffUpdateOrder(STAFF, { no: env.no, action: 'delivered', collected: 200, method: 'كاش', staff: 'خلود' });
   const old = new Date(Date.now() - 3 * 86400000);
-  env.sheet('الأوردرات').data.find(r => r && r[0] === env.no)[1] = old;
+  // أوردر قديم كله: التاريخ والتسليم ووقت التسجيل الفعلي للاتنين
+  const row = env.sheet('الأوردرات').data.find(r => r && r[0] === env.no);
+  [1, 14, 26, 27].forEach(c => { row[c] = old; });
   assert.ok(env.admin().orders.find(x => x.no === env.no));
   assert.throws(() => env.pay(), /اتسلم/);
   const d = env.pay({}, ADMIN);

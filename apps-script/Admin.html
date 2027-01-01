@@ -159,7 +159,7 @@ const store = {
   set(k, v){ if (TEAM) return; try { localStorage.setItem(k, v); } catch (e) {} },
   del(k){ if (TEAM) return; try { localStorage.removeItem(k); } catch (e) {} }
 };
-const K_PIN = 'namlia_admin_pin';
+const K_PIN = 'namlia_admin_pin', LATE_REG = '🕵️ اتسجل متأخر';
 const UNITS = ['كيلو', 'نص كيلو', 'كيس', 'علبة', 'طبق', 'فطيرة', 'حلة', 'قطعة'];
 let D = null, current = '', busy = false, otab = 'o', sumP = 'today', RG = null, R = null, OST = '';
 const pin = () => store.get(K_PIN);
@@ -406,6 +406,28 @@ function extraBox(b) {
     if (!desc) return toast('اكتب وصف الإضافة', false);
     if (price === '' || !(Number(price) >= 0)) return toast(q('.xsh').checked ? 'اكتب اللي العميلة هتدفعه (صفر لو التوصيل علينا)' : 'اكتب السعر (صفر لو هدية)', false);
     if (await run('addExtra', [{ no, desc, price: Number(price), method: q('.xm').value, ship: q('.xsh').checked }], 'الإضافة اتسجلت على أوردر #' + no)) V.ord();
+  };
+}
+function dtLocal(ms) { return new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+// تعديل تاريخ الأوردر والتسليم. وقت التسجيل الفعلي ما بيتغيرش
+function dateBox(b) {
+  const card = b.closest('.ord'), no = Number(b.dataset.dt);
+  const prev = card.querySelector('.exb'), same = prev && prev.dataset.k === 'date'; if (prev) prev.remove(); if (same) return;
+  const o = (RG && R ? R : D).orders.find(x => x.no === no), done = o.status === 'اتسلم';
+  const box = document.createElement('div');
+  box.className = 'ibox exb'; box.dataset.k = 'date';
+  box.innerHTML = '<label style="margin-top:0">تاريخ الأوردر</label><input class="xt" type="datetime-local" value="' + (o.date ? dtLocal(o.date) : '') + '" max="' + dtLocal(o.reg || Date.now()) + '">' +
+    (done ? '<label>تاريخ التسليم</label><input class="xv" type="datetime-local" value="' + (o.delivered ? dtLocal(o.delivered) : '') + '" max="' + dtLocal(Date.now()) + '">' : '') +
+    '<div class="sub" style="margin-top:6px">الأوردر اتسجل فعلًا: ' + esc(o.regText) + (done && o.dregText ? ' · التسليم اتسجل: ' + esc(o.dregText) : '') + '. ده ما بيتغيرش. المبيعات بتتحسب على تاريخ الأوردر.</div>' +
+    '<div class="two" style="margin-top:10px"><div><button class="btn pri sm xs" style="width:100%">حفظ</button></div><div><button class="btn sec sm xc" style="width:100%">رجوع</button></div></div>';
+  card.appendChild(box);
+  const q = c => box.querySelector(c);
+  q('.xc').onclick = () => box.remove();
+  q('.xs').onclick = async () => {
+    const date = new Date(q('.xt').value).getTime(), d = { no, date };
+    if (!date) return toast('اختار تاريخ الأوردر', false);
+    if (done && q('.xv').value) d.delivered = new Date(q('.xv').value).getTime();
+    if (await run('editDates', [d], 'تواريخ أوردر #' + no + ' اتعدّلت')) V.ord();
   };
 }
 function cancelBox(sel, old) {
@@ -792,10 +814,10 @@ const V = {
   ord() {
     const cx = otab === 'c', src = RG && R ? R : D;
     let list = cx ? (src.cancelled || []) : src.orders;
-    if (otab === 'o' && OST) list = list.filter(o => o.status === OST);
+    if (otab === 'o' && OST) list = list.filter(o => OST === LATE_REG ? o.lateReg || o.lateDreg : o.status === OST);
     const bar = '<div class="two" style="align-items:flex-end;margin-bottom:8px"><div><label style="margin-top:0">من</label><input type="date" id="rf" value="' + (RG ? RG.from : '') + '"></div><div><label style="margin-top:0">لحد</label><input type="date" id="rt" value="' + (RG ? RG.to : '') + '"></div><div style="flex:0 0 auto"><button class="btn sec sm" id="rgo">📅 اعرض</button></div></div>' +
       (RG ? '<div class="sub" style="margin-bottom:10px">📅 معروض من ' + dmy(RG.from) + ' لحد ' + dmy(RG.to) + ' · <a href="#" id="rclr">رجوع للعادي</a></div>' : '') +
-      (otab === 'o' ? '<select id="ost" style="margin-bottom:10px"><option value="">كل الحالات</option>' + D.statuses.filter(s => s !== 'اتلغى').map(s => '<option' + (s === OST ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select>' : '');
+      (otab === 'o' ? '<select id="ost" style="margin-bottom:10px"><option value="">كل الحالات</option>' + D.statuses.filter(s => s !== 'اتلغى').map(s => '<option' + (s === OST ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '<option' + (OST === LATE_REG ? ' selected' : '') + '>' + LATE_REG + '</option></select>' : '');
     const chip = (k, txt) => '<button class="chip' + (otab === k ? ' on' : '') + '" data-tab="' + k + '">' + txt + '</button>';
     const tabs = '<div class="chips">' + chip('o', '📋 الأوردرات (' + src.orders.length + ')') + chip('s', '📊 الحسابات') + chip('c', '❌ الملغية (' + (src.cancelled || []).length + ')') + chip('h', '📜 السجل (' + (src.history || []).length + ')') + '</div>';
     const bindTabs = () => {
@@ -811,13 +833,16 @@ const V = {
         (hs.length ? '<div class="hist" style="margin-top:0">' + hs.map(h => '<div class="h"><b>#' + h.no + '</b> · ' + histLine(h) + '</div>').join('') + '</div>' : '<p class="sub" style="text-align:center">مفيش تعديلات' + (RG ? ' في الفترة دي' : '') + '</p>');
       bindTabs(); return;
     }
-    if (!list.length) { P().innerHTML = tabs + bar + '<p class="sub" style="text-align:center">' + (otab === 'o' && OST ? 'مفيش أوردرات حالتها "' + esc(OST) + '"' + (RG ? ' في الفترة دي' : '') : cx ? 'مفيش أوردرات ملغية' + (RG ? ' في الفترة دي' : '') : RG ? 'مفيش أوردرات في الفترة دي' : 'مفيش أوردرات النهارده ولا أوردرات مفتوحة') + '</p>'; bindTabs(); return; }
+    if (!list.length) { P().innerHTML = tabs + bar + '<p class="sub" style="text-align:center">' + (otab === 'o' && OST ? (OST === LATE_REG ? 'مفيش أوردرات اتسجلت متأخر' : 'مفيش أوردرات حالتها "' + esc(OST) + '"') + (RG ? ' في الفترة دي' : '') : cx ? 'مفيش أوردرات ملغية' + (RG ? ' في الفترة دي' : '') : RG ? 'مفيش أوردرات في الفترة دي' : 'مفيش أوردرات النهارده ولا أوردرات مفتوحة') + '</p>'; bindTabs(); return; }
     const more = RG && R && (cx ? R.totalCancelled : R.totalOrders) > (cx ? R.cancelled : R.orders).length ? ' (أحدث 300)' : '';
     P().innerHTML = tabs + bar + '<p class="title">' + (cx ? 'الأوردرات الملغية وسبب كل واحد' : RG ? 'الأوردرات من ' + dmy(RG.from) + ' لحد ' + dmy(RG.to) : 'أوردرات النهارده والمفتوحة واللي عليها فلوس') + (otab === 'o' && OST ? ' · ' + esc(OST) + ' (' + list.length + ')' : '') + more + '</p>' + list.map(o => {
       const tel = o.phone.replace(/\D/g, '');
       const c = o.status === 'اتلغى';
       return '<div class="ord' + (c ? ' c' : '') + '">' +
-        '<div class="row" style="border:none;padding:0"><b>#' + o.no + ' · ' + esc(o.area) + (o.edited ? ' <span class="pill ed">✏️ اتعدّل</span>' : '') + '</b><span class="sub">' + esc(o.time) + '</span></div>' +
+        '<div class="row" style="border:none;padding:0"><b>#' + o.no + ' · ' + esc(o.area) + (o.edited ? ' <span class="pill ed">✏️ اتعدّل</span>' : '') + '</b></div>' +
+        '<div class="sub">📅 تاريخ الأوردر: ' + esc(o.dateText) + '</div>' +
+        (o.lateReg ? '<div class="sub" style="color:var(--red)">🕵️ الأوردر اتسجل متأخر: ' + esc(o.regText) + ' · ' + esc(o.by) + '</div>' : '') +
+        (o.lateDreg ? '<div class="sub" style="color:var(--red)">🕵️ التسليم اتسجل متأخر: ' + esc(o.dregText) + '</div>' : '') +
         '<div class="sub">⏰ ' + esc(o.dueText) + (o.late ? ' <b style="color:var(--red)">متأخر</b>' : '') + (o.deliveredText ? ' · ✅ اتسلم ' + esc(o.deliveredText) : '') + '</div>' +
         '<div style="font-size:14px;margin:4px 0">' + esc(o.items) + '</div>' +
         (o.extras || []).map(x => extraLine(o, x, c)).join('') +
@@ -835,7 +860,8 @@ const V = {
         (c ? '<span class="pill off">اتلغى</span>' :
           '<select data-no="' + o.no + '" style="width:auto;padding:6px 8px;font-size:14px">' +
           D.statuses.map(s => '<option' + (s === o.status ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select>') +
-        '</div><div class="row" style="border:none;padding:4px 0 0"><span class="sub">سجله: ' + esc(o.by) + '</span><span style="display:flex;gap:6px">' +
+        '</div><div class="sub">سجله: ' + esc(o.by) + '</div><div style="padding:6px 0 0"><span style="display:flex;gap:6px;flex-wrap:wrap">' +
+        (!c ? '<button class="btn sec sm" data-dt="' + o.no + '">📅 التاريخ</button>' : '') +
         (!c ? '<button class="btn sec sm" data-ex="' + o.no + '">➕ إضافة</button>' : '') +
         (!c && o.status !== 'اتسلم' ? '<button class="btn sec sm" data-ed="' + o.no + '">✏️ عدّل</button>' : '') +
         '<button class="btn sec sm" data-hi="' + o.no + '">📜 السجل</button></span></div></div>';
@@ -843,6 +869,7 @@ const V = {
     bindTabs();
     P().querySelectorAll('[data-rf]').forEach(b => b.onclick = () => refundBox(b));
     P().querySelectorAll('[data-ex]').forEach(b => b.onclick = () => extraBox(b));
+    P().querySelectorAll('[data-dt]').forEach(b => b.onclick = () => dateBox(b));
     P().querySelectorAll('[data-cp]').forEach(b => b.onclick = () => courierBox(b));
     P().querySelectorAll('[data-cu]').forEach(b => b.onclick = async () => {
       if (!confirm('تلغي تسجيل إن المندوب خد ' + b.dataset.cu + ' ج؟')) return;

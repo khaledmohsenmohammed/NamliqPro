@@ -34,10 +34,10 @@ const HEADERS = {
 
 // أرقام الأعمدة (بتبدأ من 1)
 const PC = { CODE: 1, NAME: 2, CAT: 3, UNIT: 4, COST: 5, MARGIN: 6, PRICE: 7, QTY: 8, MIN: 9, ON: 10, UPDATED: 11 };
-const OC = { NO: 1, DATE: 2, NAME: 3, PHONE: 4, AREA: 5, ADDR: 6, ITEMS: 7, SUB: 8, FEE: 9, TOTAL: 10, STATUS: 11, NOTES: 12, BY: 13, DUE: 14, DELIVERED: 15, POSTPONES: 16, REMINDED: 17, PAY_METHOD: 18, PAID: 19, BALANCE: 20, PAY_STATUS: 21, CANCEL_REASON: 22, REFUNDED: 23, DISC_PCT: 24, DISC: 25, TG_MSG: 26 };
+const OC = { NO: 1, DATE: 2, NAME: 3, PHONE: 4, AREA: 5, ADDR: 6, ITEMS: 7, SUB: 8, FEE: 9, TOTAL: 10, STATUS: 11, NOTES: 12, BY: 13, DUE: 14, DELIVERED: 15, POSTPONES: 16, REMINDED: 17, PAY_METHOD: 18, PAID: 19, BALANCE: 20, PAY_STATUS: 21, CANCEL_REASON: 22, REFUNDED: 23, DISC_PCT: 24, DISC: 25, TG_MSG: 26, REG: 27, DREG: 28 };
 
 // الأعمدة اللي بعد 21 بتتعمل لوحدها أول مرة تتحتاج
-const EXTRA_ORDER_COLS = { 22: 'سبب الإلغاء', 23: 'الفلوس اترجعت', 24: 'الخصم %', 25: 'قيمة الخصم', 26: 'رسالة تليجرام' };
+const EXTRA_ORDER_COLS = { 22: 'سبب الإلغاء', 23: 'الفلوس اترجعت', 24: 'الخصم %', 25: 'قيمة الخصم', 26: 'رسالة تليجرام', 27: 'وقت التسجيل الفعلي', 28: 'وقت تسجيل التسليم' };
 const LOG_HEADERS = ['التاريخ', 'رقم الأوردر', 'بواسطة', 'النوع', 'التفاصيل', 'الإجمالي قبل', 'الإجمالي بعد'];
 const MC = { EXPIRY: 11 };
 
@@ -417,6 +417,7 @@ function submitOrder(o) {
     if (due.getTime() < Date.now() - 10 * 60000) throw new Error('ميعاد التوصيل لازم يكون بعد دلوقتي');
     if (due.getTime() > Date.now() + 60 * 86400000) throw new Error('ميعاد التوصيل بعيد أوي');
   }
+  if (o.orderDate) orderWhen_(o.orderDate, new Date());
   const pay = o.pay || {};
   const payType = ['cod', 'full', 'deposit'].indexOf(pay.type) > -1 ? pay.type : 'cod';
   const payMethod = payType === 'cod' ? 'كاش عند الاستلام' : String(pay.method || '');
@@ -438,7 +439,7 @@ function submitOrder(o) {
 
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
-  let no, sub = 0, total, paid = 0, lines = [], lows = [], disc = 0, pct = 0, orderRow = 0;
+  let no, sub = 0, total, paid = 0, lines = [], lows = [], disc = 0, pct = 0, orderRow = 0, orderedAt, regAt;
   try {
     const all = readProducts_();
     const byCode = {};
@@ -467,6 +468,7 @@ function submitOrder(o) {
     ensureOrderCols_(sh_(SH.ORDERS));
     no = nextNumber_('ORDER_NO', 1000);
     const now = new Date();
+    orderedAt = o.orderDate ? orderWhen_(o.orderDate, now) : now; regAt = now;
     const itemRows = [];
     const costing = readCosting_();
     codes.forEach(c => {
@@ -476,24 +478,24 @@ function submitOrder(o) {
       if (before > p.min && p.qty <= p.min) lows.push(p);
       sub += q * p.price;
       lines.push(p.name + ' × ' + q);
-      itemRows.push([no, now, p.code, p.name, q, p.price, q * p.price].concat(costStamp_(p, costing)));
+      itemRows.push([no, orderedAt, p.code, p.name, q, p.price, q * p.price].concat(costStamp_(p, costing)));
     });
     total = sub - disc + area.fee;
 
-    sh_(SH.ORDERS).appendRow([no, now, safe_(clean_(o.name, 60)), phone, area.name, safe_(clean_(o.address, 200)),
-      lines.join('، '), sub, area.fee, total, STATUS.NEW, safe_(clean_(o.notes, 200)), safe_(staff), due, '', '', '', payMethod, paid, round2_(total - paid), payStatus_(paid, total), '', '', pct || '', disc || '', '']);
+    sh_(SH.ORDERS).appendRow([no, orderedAt, safe_(clean_(o.name, 60)), phone, area.name, safe_(clean_(o.address, 200)),
+      lines.join('، '), sub, area.fee, total, STATUS.NEW, safe_(clean_(o.notes, 200)), safe_(staff), due, '', '', '', payMethod, paid, round2_(total - paid), payStatus_(paid, total), '', '', pct || '', disc || '', '', regAt, '']);
     orderRow = sh_(SH.ORDERS).getLastRow();
     if (paid > 0) sh_(SH.PAYMENTS).appendRow([now, no, paid, payMethod, safe_(payRef), safe_(staff), payType === 'full' ? 'دفع كامل مع الأوردر' : 'عربون']);
     ensureItemCols_();
     appendRows_(sh_(SH.ITEMS), itemRows);
-    logChange_(no, staff, 'أوردر جديد', lines.join('، ') + (pct ? ' · خصم ' + pct + '%' : ''), '', total);
+    logChange_(no, staff, 'أوردر جديد', lines.join('، ') + (pct ? ' · خصم ' + pct + '%' : '') + (otherDay_(orderedAt, regAt) ? ' · تاريخه ' + fmtDue_(orderedAt) : ''), '', total);
     SpreadsheetApp.flush();
     var fresh = publicProducts_(all);
   } finally {
     lock.releaseLock();
   }
 
-  const mid = sendTelegramMsg_(orderText_({ no, staff, area: area.name, phone, due, name: clean_(o.name, 60), address: clean_(o.address, 200),
+  const mid = sendTelegramMsg_(orderText_({ no, staff, date: orderedAt, reg: regAt, area: area.name, phone, due, name: clean_(o.name, 60), address: clean_(o.address, 200),
     lines, sub, pct, discount: disc, fee: area.fee, total, payMethod, paid, payRef, notes: clean_(o.notes, 200) }));
   if (mid) sh_(SH.ORDERS).getRange(orderRow, OC.TG_MSG).setValue(mid);
   if (lows.length) sendTelegram_(lowText_(lows));
@@ -527,6 +529,7 @@ function staffUpdateOrder(pin, d) {
       text = '🛵 ' + head + ' خرج للتوصيل\n✍️ سجّلته: ' + staff;
     } else if (d.action === 'delivered') {
       const now = new Date();
+      const when = d.deliveredAt ? deliveredWhen_(d.deliveredAt, cur[OC.DATE - 1]) : now;
       const bal = Math.max(0, balanceOf_(cur));
       const got = round2_(Number(d.collected) || 0);
       if (got < 0 || got > bal) throw new Error('المبلغ المحصّل لازم يكون بين 0 و ' + bal + ' ج');
@@ -544,10 +547,10 @@ function staffUpdateOrder(pin, d) {
       }
       const left = round2_(bal - got);
       s.getRange(r, OC.STATUS).setValue(STATUS.DONE);
-      s.getRange(r, OC.DELIVERED).setValue(now);
+      setDelivered_(s, r, when);
       logChange_(d.no, staff, 'اتسلم', (got > 0 ? 'اتحصّل ' + got + ' ج (' + m + ')' : 'من غير تحصيل') + (left > 0 ? ' · لسه باقي ' + left + ' ج' : '') +
-        (extra > 0 ? (d.giveBack ? ' · اترجع للعميلة ' + extra + ' ج (' + m + ')' : ' · لسه لازم يترجع للعميلة ' + extra + ' ج') : ''), cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
-      text = '✅ ' + head + ' اتسلم\n✍️ سجّلته: ' + staff + '\n🕒 ' + fmtDue_(now) + payNote + (left > 0 ? '\n⚠️ لسه باقي على العميلة ' + left + ' ج' : extra > 0 && !d.giveBack ? '' : '\n💳 الحساب خالص');
+        (extra > 0 ? (d.giveBack ? ' · اترجع للعميلة ' + extra + ' ج (' + m + ')' : ' · لسه لازم يترجع للعميلة ' + extra + ' ج') : '') + (otherDay_(when, now) ? ' · تاريخ التسليم ' + fmtDue_(when) : ''), cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
+      text = '✅ ' + head + ' اتسلم\n✍️ سجّلته: ' + staff + '\n🕒 ' + fmtDue_(when) + (otherDay_(when, now) ? '\n🕵️ التسليم اتسجل متأخر: ' + fmtDue_(now) : '') + payNote + (left > 0 ? '\n⚠️ لسه باقي على العميلة ' + left + ' ج' : extra > 0 && !d.giveBack ? '' : '\n💳 الحساب خالص');
     } else if (d.action === 'postpone') {
       const due = new Date(Number(d.due));
       if (isNaN(due.getTime()) || due.getTime() < Date.now() - 10 * 60000) throw new Error('اختار ميعاد جديد بعد دلوقتي');
@@ -599,6 +602,7 @@ function staffCount(pin, d) {
 function orderText_(x) {
   const msg = ['🛒 أوردر جديد #' + x.no, '✍️ سجّلته: ' + x.staff, '📍 ' + x.area, '📞 ' + x.phone];
   msg.push(x.due ? '⏰ الميعاد: ' + fmtDue_(x.due) : '⚡ في أقرب وقت');
+  if (otherDay_(x.date, x.reg)) msg.push('🕵️ اتسجل متأخر: تاريخه ' + fmtDue_(x.date) + '، واتسجل ' + fmtDue_(x.reg));
   if (x.name) msg.push('👤 ' + x.name);
   if (x.address) msg.push('🏠 ' + x.address);
   msg.push('');
@@ -738,7 +742,7 @@ function editOrder(pin, d) {
     text = editText_(o.no, o.area, by, changes, b, a, o.paid);
     tgMsg = o.tgMsg;
     if (tgMsg) {
-      full = orderText_({ no: o.no, staff: o.by, area: o.area, phone: o.phone, due: o.due, name: o.name, address: o.address,
+      full = orderText_({ no: o.no, staff: o.by, date: o.date, reg: o.reg, area: o.area, phone: o.phone, due: o.due, name: o.name, address: o.address,
         lines: lines.map(l => l.name + ' × ' + l.qty), extras: o.extras, sub: q.sub, pct: q.pct, discount: q.discount, fee: o.fee, total,
         payMethod: o.payMethod, paid: o.paid, payRef: '', notes: o.notes }) + '\n\n✏️ اتعدّل ' + fmtDue_(new Date()) + ' · ' + by;
     }
@@ -902,7 +906,7 @@ function checkReminders() {
         }
       } else if (o.date instanceof Date && flags.indexOf('late') < 0 && now >= o.date.getTime() + ASAP_LATE_HOURS * 3600000) {
         add.push('late');
-        msgs.push('⚠️ متأخر: ' + head + '\nاتسجل ' + fmtDue_(o.date) + ' ولسه ما اتسلمش.');
+        msgs.push('⚠️ متأخر: ' + head + '\nتاريخه ' + fmtDue_(o.date) + ' ولسه ما اتسلمش.');
       }
       if (add.length) s.getRange(o.row, OC.REMINDED).setValue(flags.concat(add).join(','));
     });
@@ -924,7 +928,7 @@ function readOrders_() {
   const n = s.getLastRow() - 1;
   if (n < 1) return [];
   const ex = readExtras_();
-  return s.getRange(2, 1, n, Math.min(OC.TG_MSG, s.getMaxColumns())).getValues().map((r, i) => ({
+  return s.getRange(2, 1, n, Math.min(OC.DREG, s.getMaxColumns())).getValues().map((r, i) => ({
     row: i + 2,
     no: Number(r[OC.NO - 1]),
     date: r[OC.DATE - 1],
@@ -952,6 +956,9 @@ function readOrders_() {
     discountPct: Number(r[OC.DISC_PCT - 1]) || 0,
     discount: Number(r[OC.DISC - 1]) || 0,
     tgMsg: Number(r[OC.TG_MSG - 1]) || 0,
+    // الأوردرات اللي قبل العمودين دول: التاريخ نفسه كان وقت التسجيل
+    reg: [r[OC.REG - 1], r[OC.DATE - 1]].find(x => x instanceof Date) || null,
+    dreg: [r[OC.DREG - 1], r[OC.DELIVERED - 1]].find(x => x instanceof Date) || null,
     extras: ex[Number(r[OC.NO - 1])] || [],
     extra: round2_((ex[Number(r[OC.NO - 1])] || []).reduce((t, x) => t + x.price, 0))
   })).filter(o => o.no);
@@ -965,6 +972,9 @@ function orderView_(o) {
     no: o.no, name: o.name, phone: o.phone, area: o.area, address: o.address, items: o.items, total: o.total,
     status: o.status, notes: o.notes, by: o.by,
     time: o.date instanceof Date ? Utilities.formatDate(o.date, TZ, 'dd/MM HH:mm') : '',
+    date: o.date instanceof Date ? o.date.getTime() : 0, dateText: o.date instanceof Date ? fmtDue_(o.date) : '',
+    reg: o.reg ? o.reg.getTime() : 0, regText: o.reg ? fmtDue_(o.reg) : '', lateReg: otherDay_(o.reg, o.date),
+    delivered: o.delivered ? o.delivered.getTime() : 0, dregText: o.dreg ? fmtDue_(o.dreg) : '', lateDreg: otherDay_(o.dreg, o.delivered),
     due: o.due ? o.due.getTime() : 0,
     dueText: o.due ? fmtDue_(o.due) : 'في أقرب وقت',
     deliveredText: o.delivered ? fmtDue_(o.delivered) : '',
@@ -1217,7 +1227,7 @@ function setOrderStatus(pin, no, status, reason, note) {
     if (old === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى ومينفعش يرجع. اعمل أوردر جديد.');
     if (status === STATUS.CANCEL) { cancelOrderStock_(no, actor_()); cancelled = true; refund = Number(s.getRange(i + 2, OC.PAID).getValue()) || 0; ensureCancelCol_(s); s.getRange(i + 2, OC.CANCEL_REASON).setValue(safe_(why + ' · ' + fmtDue_(new Date()))); }
     cell.setValue(status);
-    if (status === STATUS.DONE) s.getRange(i + 2, OC.DELIVERED).setValue(new Date());
+    if (status === STATUS.DONE) setDelivered_(s, i + 2, new Date());
     const tot = s.getRange(i + 2, OC.TOTAL).getValue();
     if (status === STATUS.CANCEL) logChange_(no, actor_(), 'إلغاء', why + (refund ? ' · كانت دافعة ' + refund + ' ج' : ''), tot, tot);
     else logChange_(no, actor_(), 'تغيير حالة', old + ' ← ' + status, tot, tot);
@@ -1260,7 +1270,7 @@ function handleEdit(e) {
   if (s.getName() !== SH.ORDERS || r.getColumn() !== OC.STATUS || r.getRow() < 2) return;
   if (r.getNumRows() !== 1 || r.getNumColumns() !== 1) return;
   const oldV = e.oldValue, newV = e.value;
-  if (newV === STATUS.DONE && oldV !== STATUS.DONE) s.getRange(r.getRow(), OC.DELIVERED).setValue(new Date());
+  if (newV === STATUS.DONE && oldV !== STATUS.DONE) setDelivered_(s, r.getRow(), new Date());
   if (oldV === STATUS.CANCEL && newV !== STATUS.CANCEL) {
     r.setValue(STATUS.CANCEL);
     SpreadsheetApp.getActive().toast('الأوردر الملغي ما ينفعش يرجع. اعمل أوردر جديد.');
@@ -1324,7 +1334,7 @@ function dailySummary() {
   const pending = allOrders.filter(o => (o.due ? dayKey_(o.due) : dayKey_(o.date)) < todayK);
   if (pending.length) {
     out.push('', '❗ أوردرات قديمة لسه ما اتسلمتش:');
-    pending.forEach(o => out.push('• #' + o.no + ' · ' + o.area + ' · ' + (o.due ? fmtDue_(o.due) : 'اتسجل ' + dayKey_(o.date))));
+    pending.forEach(o => out.push('• #' + o.no + ' · ' + o.area + ' · ' + (o.due ? fmtDue_(o.due) : 'تاريخه ' + dayKey_(o.date))));
   }
   const byM = {};
   const pay = sh_(SH.PAYMENTS), pn = pay.getLastRow() - 1;
@@ -1587,11 +1597,82 @@ function ensureCancelCol_(s) {
 
 // الأعمدة من 22 لـ 26 في شيت الأوردرات بعناوينها
 function ensureOrderCols_(s) {
-  if (s.getMaxColumns() < OC.TG_MSG) s.insertColumnsAfter(s.getMaxColumns(), OC.TG_MSG - s.getMaxColumns());
+  if (s.getMaxColumns() < OC.DREG) s.insertColumnsAfter(s.getMaxColumns(), OC.DREG - s.getMaxColumns());
   Object.keys(EXTRA_ORDER_COLS).forEach(c => {
     const h = s.getRange(1, Number(c));
     if (!String(h.getValue()).trim()) h.setValue(EXTRA_ORDER_COLS[c]).setFontWeight('bold').setBackground('#F7E1DE').setFontColor('#4A2335');
+    else return;
+    if (Number(c) >= OC.REG && s.getMaxRows() > 1) s.getRange(2, Number(c), s.getMaxRows() - 1, 1).setNumberFormat('dd/MM/yyyy hh:mm AM/PM');
   });
+}
+
+/* ---------- تاريخ الأوردر وتاريخ التسليم ----------
+   التاريخين دول بيتعدلوا. وقت التسجيل الفعلي (REG و DREG) السيرفر بس اللي بيكتبه، علشان يبان لو أوردر اتسجل متأخر */
+const MAX_BACK_DAYS = 60;
+function minute_(x) { return Math.floor(Number(x) / 60000) * 60000; }
+function otherDay_(a, b) { return !!a && !!b && dayKey_(a) !== dayKey_(b); }
+
+function orderWhen_(v, reg) {
+  const t = Number(v);
+  if (!(t > 0)) throw new Error('تاريخ الأوردر مش مظبوط');
+  if (t > reg.getTime()) throw new Error('تاريخ الأوردر ما ينفعش يكون بعد وقت تسجيله (' + fmtDue_(reg) + ')');
+  if (t < reg.getTime() - MAX_BACK_DAYS * 86400000) throw new Error('تاريخ الأوردر قديم أوي. راجعه');
+  return new Date(t);
+}
+
+function deliveredWhen_(v, date) {
+  const t = Number(v);
+  if (!(t > 0)) throw new Error('تاريخ التسليم مش مظبوط');
+  if (t > Date.now()) throw new Error('تاريخ التسليم ما ينفعش يكون بعد دلوقتي');
+  if (date instanceof Date && t < minute_(date.getTime())) throw new Error('تاريخ التسليم ما ينفعش يكون قبل تاريخ الأوردر (' + fmtDue_(date) + ')');
+  return new Date(t);
+}
+
+function setDelivered_(s, row, when) {
+  ensureOrderCols_(s);
+  s.getRange(row, OC.DELIVERED).setValue(when);
+  s.getRange(row, OC.DREG).setValue(new Date());
+}
+
+// d: {no, date, delivered, staff}. اللي مش مبعوت أو ما اتغيرش بيفضل زي ما هو
+function editDates(pin, d) {
+  const role = pinRole_(pin);
+  d = d || {};
+  const by = byOf_(role, d);
+  withLock_(() => {
+    const o = readOrders_().find(x => x.no === Number(d.no));
+    if (!o) throw new Error('الأوردر مش موجود');
+    if (o.status === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى');
+    const done = o.status === STATUS.DONE;
+    if (done && role !== 'admin') throw new Error('الأوردر ده اتسلم خلاص. الأدمن بس يقدر يعدّل تواريخه');
+    const old = o.date instanceof Date ? o.date : null, reg = o.reg || new Date();
+    const changed = (v, was) => v != null && v !== '' && !(was && minute_(v) === minute_(was.getTime()));
+    const newDate = changed(d.date, old) ? orderWhen_(d.date, reg) : null;
+    if (d.delivered && !done) throw new Error('الأوردر لسه ما اتسلمش');
+    const date = newDate || old;
+    const newDel = changed(d.delivered, o.delivered) ? deliveredWhen_(d.delivered, date) : null;
+    if (!newDate && !newDel) throw new Error('مفيش تغيير');
+    if (newDate && !newDel && done && o.delivered) deliveredWhen_(o.delivered.getTime(), newDate);
+
+    const s = sh_(SH.ORDERS), notes = [];
+    ensureOrderCols_(s);
+    if (newDate) {
+      s.getRange(o.row, OC.REG).setValue(reg);
+      s.getRange(o.row, OC.DATE).setValue(newDate);
+      const is = sh_(SH.ITEMS);
+      orderItems_(o.no).forEach(x => is.getRange(x.row, 2).setValue(newDate));
+      // اتنقل لوقت أحدث: تنبيه التأخير يتحسب من الأول
+      if (!o.due && old && newDate > old) s.getRange(o.row, OC.REMINDED).setValue('');
+      notes.push('تاريخ الأوردر من ' + (old ? fmtDue_(old) : 'مش متسجل') + ' لـ ' + fmtDue_(newDate));
+    }
+    if (newDel) {
+      s.getRange(o.row, OC.DREG).setValue(o.dreg || new Date());
+      s.getRange(o.row, OC.DELIVERED).setValue(newDel);
+      notes.push('تاريخ التسليم من ' + (o.delivered ? fmtDue_(o.delivered) : 'مش متسجل') + ' لـ ' + fmtDue_(newDel));
+    }
+    logChange_(o.no, by, 'تعديل تاريخ', notes.join('، '), o.total, o.total);
+  });
+  return viewFor_(role, d);
 }
 
 // شيت "سجل التعديلات": سطر لكل تغيير في أي أوردر
@@ -1766,7 +1847,7 @@ function adminData_() {
     const isToday = dayKey_(o.date) === t;
     if (o.status === STATUS.CANCEL) { cancelled.push(adminView_(o, ctx)); return; }
     if (isToday && o.status !== STATUS.CANCEL) { todayCount++; todaySales = round2_(todaySales + o.total - shipOf_(o).price); }
-    if (isToday || (o.status !== STATUS.DONE && o.status !== STATUS.CANCEL) || (o.due && dayKey_(o.due) === t) || (o.status === STATUS.DONE && (o.balance !== 0 || o.extras.some(x => x.ship && x.out === null)))) orders.push(adminView_(o, ctx));
+    if (isToday || dayKey_(o.reg) === t || dayKey_(o.dreg) === t || (o.status !== STATUS.DONE && o.status !== STATUS.CANCEL) || (o.due && dayKey_(o.due) === t) || (o.status === STATUS.DONE && (o.balance !== 0 || o.extras.some(x => x.ship && x.out === null)))) orders.push(adminView_(o, ctx));
   });
   const weekAgo = Utilities.formatDate(new Date(Date.now() - 6 * 86400000), TZ, 'yyyy-MM-dd');
   orders.reverse(); cancelled.reverse();

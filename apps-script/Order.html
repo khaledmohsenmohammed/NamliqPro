@@ -112,6 +112,9 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
       <input id="phone" type="tel" inputmode="numeric" placeholder="01012345678 أو 3285786" dir="ltr" style="text-align:right">
       <label for="area">المنطقة *</label>
       <select id="area"></select>
+      <label for="omode">الأوردر جه إمتى؟ *</label>
+      <select id="omode"><option value="now">دلوقتي</option><option value="old">يوم أو وقت تاني (بيتسجل متأخر)</option></select>
+      <input id="odate" type="datetime-local" class="hide" style="margin-top:8px" aria-label="تاريخ الأوردر">
       <label for="dmode">ميعاد التوصيل *</label>
       <select id="dmode"><option value="now">في أقرب وقت</option><option value="later">ميعاد محدد (حجز)</option></select>
       <input id="due" type="datetime-local" class="hide" style="margin-top:8px">
@@ -392,6 +395,12 @@ async function submit() {
   if (!items.length) return fail('اختار صنف واحد على الأقل');
   if (phone.length < 7 || phone.length > 11) return fail('رقم التليفون لازم يكون من 7 لـ 11 رقم (موبايل أو أرضي)', 'phone');
   if (!$('area').value) return fail('اختار المنطقة', 'area');
+  let orderDate = 0;
+  if ($('omode').value === 'old') {
+    orderDate = $('odate').value ? new Date($('odate').value).getTime() : 0;
+    if (!orderDate) return fail('اختار تاريخ الأوردر', 'odate');
+    if (orderDate > Date.now()) return fail('تاريخ الأوردر ما ينفعش يكون بعد دلوقتي', 'odate');
+  }
   let due = 0;
   if ($('dmode').value === 'later') {
     if (!$('due').value) return fail('اختار ميعاد التوصيل', 'due');
@@ -413,7 +422,7 @@ async function submit() {
     const r = await call('submitOrder', {
       pin: store.get(K_PIN), staff: store.get(K_NAME),
       name: $('cname').value, phone, area: $('area').value,
-      address: $('addr').value, notes: $('notes').value, items, due, pay, discount
+      address: $('addr').value, notes: $('notes').value, items, due, pay, discount, orderDate
     });
     if (r.ok) return done(r);
     products = r.products;
@@ -448,6 +457,7 @@ function done(r) {
   ['phone', 'cname', 'addr', 'notes', 'search', 'disc'].forEach(id => $(id).value = '');
   $('dmsg').textContent = ''; discQ = null; discKey = '';
   $('area').value = '';
+  $('omode').value = 'now'; $('odate').value = ''; $('odate').classList.add('hide');
   $('dmode').value = 'now'; $('due').value = ''; $('due').classList.add('hide');
   $('ptype').value = 'cod'; $('pamt').value = ''; $('pref').value = ''; $('pbox').classList.add('hide');
   $('dtitle').textContent = 'أوردر #' + r.orderNo + ' اتسجل';
@@ -473,6 +483,11 @@ $('dmode').addEventListener('change', () => {
   if (later) { $('due').min = dtLocal(Date.now()); if (!$('due').value) $('due').value = dtLocal(nextSlot()); }
 });
 $('due').addEventListener('input', () => $('due').classList.remove('bad'));
+$('omode').addEventListener('change', () => {
+  $('odate').classList.toggle('hide', $('omode').value !== 'old');
+  $('odate').max = dtLocal(Date.now());
+});
+$('odate').addEventListener('input', () => $('odate').classList.remove('bad'));
 $('ptype').addEventListener('change', () => {
   const t = $('ptype').value;
   $('pbox').classList.toggle('hide', t === 'cod');
@@ -498,6 +513,8 @@ function renderOpen() {
     const tel = String(o.phone).replace(/\D/g, '');
     return '<div class="ocard' + (o.late ? ' late' : '') + '">' +
       '<div class="orow"><b>#' + o.no + ' · ' + esc(o.area) + '</b><span class="pill">' + esc(o.status) + '</span></div>' +
+      '<div class="sub">📅 تاريخ الأوردر: ' + esc(o.dateText) + '</div>' +
+      (o.lateReg ? '<div class="out" style="font-size:13px">🕵️ اتسجل متأخر: ' + esc(o.regText) + ' · ' + esc(o.by) + '</div>' : '') +
       '<div class="orow"><span>⏰ ' + esc(o.dueText) + '</span>' + (o.late ? '<span class="out">متأخر</span>' : '') + '</div>' +
       '<div>' + esc(o.items) + '</div>' +
       (o.extras || []).map(x => extraLine(o, x)).join('') +
@@ -510,8 +527,9 @@ function renderOpen() {
       (o.status !== 'خرج' ? '<button class="btn sec" data-a="out" data-n="' + o.no + '">🛵 خرج</button>' : '') +
       '<button class="btn ok2" data-a="delivered" data-n="' + o.no + '">✅ اتسلم</button>' +
       '<button class="btn sec" data-a="postpone" data-n="' + o.no + '">⏰ أجّل</button>' +
-      '</div><div style="display:flex;gap:6px;margin-top:6px"><button class="btn sec" style="flex:2;padding:9px;font-size:14px" data-a="edit" data-n="' + o.no + '">✏️ عدّل الأصناف أو الخصم</button>' +
-      '<button class="btn sec" style="flex:1;padding:9px;font-size:14px" data-a="extra" data-n="' + o.no + '">➕ إضافة</button></div><div class="xbox"></div></div>';
+      '</div><div style="display:flex;gap:6px;margin-top:6px"><button class="btn sec" style="flex:1.4;padding:9px 4px;font-size:14px" data-a="edit" data-n="' + o.no + '">✏️ أصناف وخصم</button>' +
+      '<button class="btn sec" style="flex:1;padding:9px 4px;font-size:14px" data-a="extra" data-n="' + o.no + '">➕ إضافة</button>' +
+      '<button class="btn sec" style="flex:1;padding:9px 4px;font-size:14px" data-a="date" data-n="' + o.no + '">📅 التاريخ</button></div><div class="xbox"></div></div>';
   }).join('') : '<div class="card" style="text-align:center">مفيش أوردرات مفتوحة 👌</div>';
 }
 
@@ -570,6 +588,25 @@ function extraBox(b) {
     if (!desc) return q('.xe').textContent = 'اكتبي وصف الإضافة';
     if (price === '' || !(Number(price) >= 0)) return q('.xe').textContent = q('.xsh').checked ? 'اكتبي اللي العميلة هتدفعه (صفر لو التوصيل علينا)' : 'اكتبي السعر (صفر لو هدية)';
     sendExtra('addExtra', { no, desc, price: Number(price), method: q('.xm').value, ship: q('.xsh').checked }, q('.xs'), 'الإضافة اتسجلت على أوردر #' + no + ' ➕', m => { q('.xe').textContent = m; });
+  };
+}
+// تعديل تاريخ الأوردر المفتوح. وقت التسجيل الفعلي ما بيتغيرش
+function dateBox(b) {
+  const no = Number(b.dataset.n), o = openList.find(x => x.no === no), box = b.closest('.ocard').querySelector('.xbox');
+  if (!o || (box.dataset.k === 'date' && box.innerHTML)) { box.innerHTML = ''; return; }
+  document.querySelectorAll('.xbox').forEach(x => { x.innerHTML = ''; x.dataset.k = ''; });
+  box.dataset.k = 'date';
+  box.innerHTML = '<div style="margin-top:10px;padding-top:4px;border-top:1px dashed var(--line)">' +
+    '<label>تاريخ الأوردر</label><input class="xt" type="datetime-local" value="' + (o.date ? dtLocal(o.date) : '') + '" max="' + dtLocal(o.reg || Date.now()) + '">' +
+    '<div class="sub" style="margin-top:6px">اتسجل فعلًا: ' + esc(o.regText) + '. التعديل بيتكتب في السجل باسمك. تاريخ التسليم بتختاريه لما تدوسي "اتسلم".</div>' +
+    '<div class="out xe" style="margin-top:6px"></div>' +
+    '<div style="display:flex;gap:8px;margin-top:8px"><button class="btn pri xs" style="flex:1;padding:10px">حفظ</button><button class="btn sec xc" style="flex:1;padding:10px">إلغاء</button></div></div>';
+  const q = c => box.querySelector(c);
+  q('.xc').onclick = () => { box.innerHTML = ''; };
+  q('.xs').onclick = () => {
+    const t = new Date(q('.xt').value).getTime();
+    if (!t) return q('.xe').textContent = 'اختاري تاريخ الأوردر';
+    sendExtra('editDates', { no, date: t }, q('.xs'), 'تاريخ أوردر #' + no + ' اتعدّل 📅', m => { q('.xe').textContent = m; });
   };
 }
 async function sendExtra(fn, d, btn, msg, bad) {
@@ -649,10 +686,13 @@ $('olist').addEventListener('click', async e => {
   const no = Number(b.dataset.n), a = b.dataset.a;
   if (a === 'edit') return openEdit(no);
   if (a === 'extra') return extraBox(b);
+  if (a === 'date') return dateBox(b);
   if (a === 'unextra') return dropExtra(b);
   if (a === 'courier') return courierBox(b);
   if (a === 'uncourier') return undoCourier(b);
   const d = { no, action: a, staff: store.get(K_NAME) };
+  const nowAt = dtLocal(Date.now());
+  const whenHtml = '<label for="cwhen">اتسلم إمتى؟</label><input id="cwhen" type="datetime-local" value="' + nowAt + '" max="' + nowAt + '">';
   if (a === 'delivered') {
     const od = openList.find(x => x.no === no) || { balance: 0 };
     if ((od.extras || []).some(x => x.ship && x.out === null) && !await modal('المندوب خد فلوسه؟', 'دفع المندوب لسه مش متسجل على أوردر #' + no + '. بعد التسليم الأدمن بس هو اللي يقدر يسجله.', [{ t: 'كمّلي التسليم', v: true }, { t: 'رجوع أسجله', v: false, cls: 'pri' }])) return;
@@ -660,7 +700,7 @@ $('olist').addEventListener('click', async e => {
       const p = modal('تسليم أوردر #' + no,
         'المطلوب تحصيله: <b>' + od.balance + ' ج</b>' +
         '<label for="cgot">اتحصّل كام؟</label><input id="cgot" type="number" inputmode="decimal" min="0">' +
-        '<label for="cmeth">اتدفع بـ</label><select id="cmeth"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select>',
+        '<label for="cmeth">اتدفع بـ</label><select id="cmeth"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select>' + whenHtml,
         [{ t: 'اتسلم ✅', v: true, cls: 'pri' }, { t: 'رجوع', v: false }]);
       $('cgot').value = od.balance;
       if (!await p) return;
@@ -670,14 +710,19 @@ $('olist').addEventListener('click', async e => {
     } else if (od.balance < 0) {
       const p = modal('تسليم أوردر #' + no,
         '<span class="out">💸 العميلة دافعة زيادة <b>' + (-od.balance) + ' ج</b> بعد تعديل الأوردر.</span><br>رجّعتيلها الفلوس دي وقت التسليم؟' +
-        '<label for="bmeth">رجعت بـ</label><select id="bmeth"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select>',
+        '<label for="bmeth">رجعت بـ</label><select id="bmeth"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select>' + whenHtml,
         [{ t: 'اتسلم ورجّعت', v: 'back', cls: 'pri' }, { t: 'اتسلم، لسه ما رجّعتش', v: 'keep' }, { t: 'رجوع', v: false }]);
       const ans = await p;
       if (!ans) return;
       d.collected = 0;
       d.method = $('bmeth').value;
       d.giveBack = ans === 'back';
-    } else if (!await modal('تأكيد الاستلام', 'العميلة استلمت أوردر #' + no + '؟ (مدفوع كامل)', [{ t: 'أيوه، اتسلم', v: true, cls: 'pri' }, { t: 'رجوع', v: false }])) return;
+    } else if (!await modal('تأكيد الاستلام', 'العميلة استلمت أوردر #' + no + '؟ (مدفوع كامل)' + whenHtml, [{ t: 'أيوه، اتسلم', v: true, cls: 'pri' }, { t: 'رجوع', v: false }])) return;
+    // ما اتغيرش = دلوقتي بالظبط
+    if ($('cwhen').value !== nowAt) {
+      d.deliveredAt = new Date($('cwhen').value).getTime();
+      if (!d.deliveredAt || d.deliveredAt > Date.now()) return modal('تاريخ التسليم مش مظبوط', 'اختار وقت ما يكونش بعد دلوقتي.');
+    }
   } else if (a === 'postpone') {
     const p = modal('تأجيل أوردر #' + no,
       '<label for="pdue">الميعاد الجديد</label><input id="pdue" type="datetime-local">' +

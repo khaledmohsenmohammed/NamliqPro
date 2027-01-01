@@ -1033,6 +1033,35 @@ function adminData(pin) {
   return adminData_();
 }
 
+// هل الأوردر ده نتيجة للبحث؟ أرقام: رقم الأوردر بالظبط أو جزء من التليفون (4 أرقام على الأقل). #1001: رقم الأوردر بس. غير كده: اسم العميلة
+// نفس الدالة موجودة في Order.html (orderHit)
+function orderHit_(o, q) {
+  const lat = v => String(v == null ? '' : v).replace(/[٠-٩]/g, x => '٠١٢٣٤٥٦٧٨٩'.indexOf(x)).trim();
+  const t = lat(q), d = t.replace(/[\s\-+().\/#]/g, '');
+  if (!d) return false;
+  if (/^\d+$/.test(d)) {
+    if (Number(d) === o.no) return true;
+    if (t[0] === '#' || d.length < 4) return false;
+    const key = v => v.replace(/^0*20(?=1\d{9}$)/, '').replace(/^0+/, '');
+    const k = key(d), tel = key(lat(o.phone).replace(/\D/g, ''));
+    return ('0' + tel).includes(d) || (k.length >= 7 && tel.includes(k));
+  }
+  const name = areaKey_(lat(o.name)), flat = name.replace(/ /g, ''), words = areaKey_(t).split(' ');
+  return areaKey_(t).length >= 2 && words.every(w => name.includes(w) || flat.includes(w));
+}
+
+// بحث الأدمن في كل الأوردرات من الأول، بأي حالة. الأحدث الأول، ورقم الأوردر المطابق قبلهم
+function searchOrders(pin, q) {
+  checkAdmin_(pin);
+  q = clean_(q, 60);
+  if (q.replace(/[\s\-+().\/#]/g, '').length < (/[\d٠-٩]/.test(q) ? 1 : 2)) throw new Error('اكتب رقم التليفون أو رقم الأوردر أو اسم العميلة');
+  const hits = readOrders_().filter(o => orderHit_(o, q)).reverse();
+  const top = hits.slice(0, 100), i = hits.findIndex(o => orderHit_({ no: o.no, name: '', phone: '' }, q));
+  if (i > 0) { if (i < 100) top.splice(i, 1); else top.pop(); top.unshift(hits[i]); }
+  const ctx = adminCtx_(readLog_());
+  return { q, orders: top.map(o => adminView_(o, ctx)), total: hits.length };
+}
+
 // الأوردرات والملغية والحسابات في فترة يختارها الأدمن (حسب يوم تسجيل الأوردر)
 function adminRange(pin, from, to) {
   checkAdmin_(pin);

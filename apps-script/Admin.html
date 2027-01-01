@@ -161,7 +161,7 @@ const store = {
 };
 const K_PIN = 'namlia_admin_pin', LATE_REG = '🕵️ اتسجل متأخر';
 const UNITS = ['كيلو', 'نص كيلو', 'كيس', 'علبة', 'طبق', 'فطيرة', 'حلة', 'قطعة'];
-let D = null, current = '', busy = false, otab = 'o', sumP = 'today', RG = null, R = null, OST = '';
+let D = null, current = '', busy = false, otab = 'o', sumP = 'today', RG = null, R = null, OST = '', SQ = '', SR = null;
 const pin = () => store.get(K_PIN);
 const sug = (cost, m) => Math.ceil(cost * (1 + m / 100) / 5) * 5;
 
@@ -226,8 +226,22 @@ async function load() {
 }
 // الفترة اللي الأدمن اختارها (من / لحد)
 async function refreshRange() {
-  if (!RG) return;
-  try { R = await call('adminRange', pin(), RG.from, RG.to); } catch (e) { RG = R = null; }
+  await Promise.all([
+    RG && call('adminRange', pin(), RG.from, RG.to).then(r => { R = r; }, () => { RG = R = null; }),
+    SQ && call('searchOrders', pin(), SQ).then(r => { SR = r; }, clearSearch)
+  ]);
+}
+// البحث في كل الأوردرات بالتليفون أو رقم الأوردر أو اسم العميلة
+function clearSearch() { SQ = ''; SR = null; }
+async function doSearch(q) {
+  q = q.trim();
+  if (!q) { clearSearch(); return V.ord(); }
+  if (busy) return;
+  busy = true; $('oqgo').disabled = true; $('oqgo').textContent = 'بيدوّر…';
+  try { SR = await call('searchOrders', pin(), q); SQ = q; }
+  catch (e) { toast(errText(e), false); $('oqgo').disabled = false; $('oqgo').textContent = 'بحث'; return; }
+  finally { busy = false; }
+  if (current === 'ord') V.ord();
 }
 async function setRange(from, to) {
   if (!from && !to) return toast('اختار التاريخ', false);
@@ -252,7 +266,7 @@ $('lgo').onclick = () => {
   store.set(K_PIN, p); load();
 };
 $('lpin').addEventListener('keydown', e => { if (e.key === 'Enter') $('lgo').click(); });
-$('logout').onclick = () => { store.del(K_PIN); D = null; showLogin(); };
+$('logout').onclick = () => { store.del(K_PIN); D = null; clearSearch(); showLogin(); };
 $('refresh').onclick = () => { if (!busy) load(); };
 // تاب الأوردر غيّر حاجة: بيحدّث الأرقام، والأوردرات لو مفيش فورم مفتوح
 window.teamSync = async () => {
@@ -260,7 +274,7 @@ window.teamSync = async () => {
   try {
     D = await call('adminData', pin());
     await refreshRange(); paintStats();
-    const typing = document.querySelector('.exb, .cx, .modal.show') || [...document.querySelectorAll('[data-pa]')].some(i => i.value);
+    const typing = document.querySelector('.exb, .cx, .modal.show') || ($('oq') && $('oq').value.trim() !== SQ) || [...document.querySelectorAll('[data-pa]')].some(i => i.value);
     if (current === 'ord' && !typing) V.ord();
   } catch (e) { if (/BAD_PIN|LOCKED|NO_PIN/.test(rawErr(e))) showLogin(errText(e)); }
 };
@@ -413,7 +427,7 @@ function dtLocal(ms) { return new Date(ms - new Date(ms).getTimezoneOffset() * 6
 function dateBox(b) {
   const card = b.closest('.ord'), no = Number(b.dataset.dt);
   const prev = card.querySelector('.exb'), same = prev && prev.dataset.k === 'date'; if (prev) prev.remove(); if (same) return;
-  const o = (RG && R ? R : D).orders.find(x => x.no === no), done = o.status === 'اتسلم';
+  const o = (SR || (RG && R ? R : D)).orders.find(x => x.no === no), done = o.status === 'اتسلم';
   const box = document.createElement('div');
   box.className = 'ibox exb'; box.dataset.k = 'date';
   box.innerHTML = '<label style="margin-top:0">تاريخ الأوردر</label><input class="xt" type="datetime-local" value="' + (o.date ? dtLocal(o.date) : '') + '" max="' + dtLocal(o.reg || Date.now()) + '">' +
@@ -815,15 +829,21 @@ const V = {
   ord() {
     const cx = otab === 'c', src = RG && R ? R : D;
     let list = cx ? (src.cancelled || []) : src.orders;
-    if (otab === 'o' && OST) list = list.filter(o => OST === LATE_REG ? o.lateReg || o.lateDreg : o.status === OST);
-    const bar = '<div class="two" style="align-items:flex-end;margin-bottom:8px"><div><label style="margin-top:0">من</label><input type="date" id="rf" value="' + (RG ? RG.from : '') + '"></div><div><label style="margin-top:0">لحد</label><input type="date" id="rt" value="' + (RG ? RG.to : '') + '"></div><div style="flex:0 0 auto"><button class="btn sec sm" id="rgo">📅 اعرض</button></div></div>' +
+    if (SR) list = SR.orders;
+    else if (otab === 'o' && OST) list = list.filter(o => OST === LATE_REG ? o.lateReg || o.lateDreg : o.status === OST);
+    const find = '<div class="two" style="margin-bottom:10px"><div><input id="oq" type="search" enterkeyhint="search" autocomplete="off" placeholder="🔎 تليفون أو رقم أوردر أو اسم" value="' + esc(SQ) + '"></div><div style="flex:0 0 auto"><button class="btn pri sm" id="oqgo" style="height:100%">بحث</button></div></div>';
+    const bar = find + (SR ? '<div class="sub" style="margin-bottom:10px">🔎 البحث في كل الأوردرات من الأول، والملغية كمان · <a href="#" id="oqclr">رجوع للعادي</a></div>' : '<div class="two" style="align-items:flex-end;margin-bottom:8px"><div><label style="margin-top:0">من</label><input type="date" id="rf" value="' + (RG ? RG.from : '') + '"></div><div><label style="margin-top:0">لحد</label><input type="date" id="rt" value="' + (RG ? RG.to : '') + '"></div><div style="flex:0 0 auto"><button class="btn sec sm" id="rgo">📅 اعرض</button></div></div>' +
       (RG ? '<div class="sub" style="margin-bottom:10px">📅 معروض من ' + dmy(RG.from) + ' لحد ' + dmy(RG.to) + ' · <a href="#" id="rclr">رجوع للعادي</a></div>' : '') +
-      (otab === 'o' ? '<select id="ost" style="margin-bottom:10px"><option value="">كل الحالات</option>' + D.statuses.filter(s => s !== 'اتلغى').map(s => '<option' + (s === OST ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '<option' + (OST === LATE_REG ? ' selected' : '') + '>' + LATE_REG + '</option></select>' : '');
-    const chip = (k, txt) => '<button class="chip' + (otab === k ? ' on' : '') + '" data-tab="' + k + '">' + txt + '</button>';
+      (otab === 'o' ? '<select id="ost" style="margin-bottom:10px"><option value="">كل الحالات</option>' + D.statuses.filter(s => s !== 'اتلغى').map(s => '<option' + (s === OST ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '<option' + (OST === LATE_REG ? ' selected' : '') + '>' + LATE_REG + '</option></select>' : ''));
+    const chip = (k, txt) => '<button class="chip' + (otab === k && !SR ? ' on' : '') + '" data-tab="' + k + '">' + txt + '</button>';
     const tabs = '<div class="chips">' + chip('o', '📋 الأوردرات (' + src.orders.length + ')') + chip('s', '📊 الحسابات') + chip('c', '❌ الملغية (' + (src.cancelled || []).length + ')') + chip('h', '📜 السجل (' + (src.history || []).length + ')') + '</div>';
     const bindTabs = () => {
-      P().querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { otab = b.dataset.tab; V.ord(); });
-      $('rgo').onclick = () => setRange($('rf').value, $('rt').value);
+      P().querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { otab = b.dataset.tab; clearSearch(); V.ord(); });
+      $('oqgo').onclick = () => doSearch($('oq').value);
+      $('oq').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doSearch($('oq').value); } };
+      $('oq').oninput = () => { if (SR && !$('oq').value) doSearch(''); };
+      const qc = $('oqclr'); if (qc) qc.onclick = e => { e.preventDefault(); doSearch(''); };
+      if (!SR) $('rgo').onclick = () => setRange($('rf').value, $('rt').value);
       const rc = $('rclr'); if (rc) rc.onclick = e => { e.preventDefault(); RG = R = null; V.ord(); };
       const os = $('ost'); if (os) os.onchange = () => { OST = os.value; V.ord(); };
     };
@@ -834,9 +854,9 @@ const V = {
         (hs.length ? '<div class="hist" style="margin-top:0">' + hs.map(h => '<div class="h"><b>#' + h.no + '</b> · ' + histLine(h) + '</div>').join('') + '</div>' : '<p class="sub" style="text-align:center">مفيش تعديلات' + (RG ? ' في الفترة دي' : '') + '</p>');
       bindTabs(); return;
     }
-    if (!list.length) { P().innerHTML = tabs + bar + '<p class="sub" style="text-align:center">' + (otab === 'o' && OST ? (OST === LATE_REG ? 'مفيش أوردرات اتسجلت متأخر' : 'مفيش أوردرات حالتها "' + esc(OST) + '"') + (RG ? ' في الفترة دي' : '') : cx ? 'مفيش أوردرات ملغية' + (RG ? ' في الفترة دي' : '') : RG ? 'مفيش أوردرات في الفترة دي' : 'مفيش أوردرات النهارده ولا أوردرات مفتوحة') + '</p>'; bindTabs(); return; }
-    const more = RG && R && (cx ? R.totalCancelled : R.totalOrders) > (cx ? R.cancelled : R.orders).length ? ' (أحدث 300)' : '';
-    P().innerHTML = tabs + bar + '<p class="title">' + (cx ? 'الأوردرات الملغية وسبب كل واحد' : RG ? 'الأوردرات من ' + dmy(RG.from) + ' لحد ' + dmy(RG.to) : 'أوردرات النهارده والمفتوحة واللي عليها فلوس') + (otab === 'o' && OST ? ' · ' + esc(OST) + ' (' + list.length + ')' : '') + more + '</p>' + list.map(o => {
+    if (!list.length) { P().innerHTML = tabs + bar + '<p class="sub" style="text-align:center">' + (SR ? 'مفيش أوردر بالبحث ده: "' + esc(SQ) + '"' : otab === 'o' && OST ? (OST === LATE_REG ? 'مفيش أوردرات اتسجلت متأخر' : 'مفيش أوردرات حالتها "' + esc(OST) + '"') + (RG ? ' في الفترة دي' : '') : cx ? 'مفيش أوردرات ملغية' + (RG ? ' في الفترة دي' : '') : RG ? 'مفيش أوردرات في الفترة دي' : 'مفيش أوردرات النهارده ولا أوردرات مفتوحة') + '</p>'; bindTabs(); return; }
+    const more = SR ? (SR.total > list.length ? ' (أحدث ' + list.length + ')' : '') : RG && R && (cx ? R.totalCancelled : R.totalOrders) > (cx ? R.cancelled : R.orders).length ? ' (أحدث 300)' : '';
+    P().innerHTML = tabs + bar + '<p class="title">' + (SR ? 'نتيجة البحث عن "' + esc(SQ) + '" (' + SR.total + ')' : cx ? 'الأوردرات الملغية وسبب كل واحد' : RG ? 'الأوردرات من ' + dmy(RG.from) + ' لحد ' + dmy(RG.to) : 'أوردرات النهارده والمفتوحة واللي عليها فلوس') + (!SR && otab === 'o' && OST ? ' · ' + esc(OST) + ' (' + list.length + ')' : '') + more + '</p>' + list.map(o => {
       const tel = o.phone.replace(/\D/g, '');
       const c = o.status === 'اتلغى';
       return '<div class="ord' + (c ? ' c' : '') + '">' +
@@ -851,7 +871,7 @@ const V = {
         (o.discount ? '<div class="dline">قبل الخصم ' + o.sub + ' · خصم ' + o.discountPct + '% (−' + o.discount + ')' + (o.profit != null ? ' · ربح ' + o.profit + ' ج' : '') + '</div>' : '') +
         (c ? '<div class="sub">' + (o.paid > 0 && o.refunded ? '<b style="color:var(--okfg)">✅ كانت دافعة ' + o.paid + ' ج، والفلوس اترجعت (' + esc(o.refunded) + ')</b>' : o.paid > 0 ? '<b style="color:var(--red)">💸 كانت دافعة ' + o.paid + ' ج' + (o.payMethod ? ' (' + esc(o.payMethod) + ')' : '') + '، لازم يترجعولها</b>' : 'مكانش مدفوع حاجة') + '</div>' : '<div class="sub">' + (o.balance > 0 ? '💵 باقي <b style="color:var(--red)">' + o.balance + ' ج</b>' + (o.paid > 0 ? ' · مدفوع ' + o.paid + ' (' + esc(o.payMethod) + ')' : ' · ' + esc(o.payMethod)) : o.balance < 0 ? '<b style="color:var(--red)">💸 لازم يترجع للعميلة ' + (-o.balance) + ' ج</b> · مدفوع ' + o.paid + ' (' + esc(o.payMethod) + ')' : '💳 مدفوع كامل (' + esc(o.payMethod) + ')') + '</div>') +
         (o.balance > 0 && o.status !== 'اتلغى' ? '<div class="two" style="margin-top:6px;align-items:center"><div><input type="number" inputmode="decimal" placeholder="مبلغ" data-pa="' + o.no + '" style="padding:6px 8px;font-size:14px"></div><div><select data-pm="' + o.no + '" style="padding:6px 8px;font-size:14px"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select></div><div style="flex:0 0 auto"><button class="btn sec sm" data-pay="' + o.no + '">💰 سجّل دفعة</button></div></div>' : '') +
-        (o.name || o.address ? '<div class="sub">' + esc([o.name, o.address].filter(Boolean).join(' · ')) + '</div>' : '') +
+        (SR || o.name || o.address ? '<div class="sub">' + esc([SR ? '📞 ' + o.phone : '', o.name, o.address].filter(Boolean).join(' · ')) + '</div>' : '') +
         (o.notes ? '<div class="sub">📝 ' + esc(o.notes) + '</div>' : '') +
         (c ? '<div class="sub" style="color:var(--red)">📝 سبب الإلغاء: ' + esc(o.cancelReason || 'مش متسجل') + '</div>' : '') +
         (!c && o.balance < 0 ? '<div class="two" style="margin-top:6px;align-items:center"><div><select data-bm="' + o.no + '" style="padding:6px 8px;font-size:14px"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select></div><div style="flex:0 0 auto"><button class="btn pri sm" data-gb="' + o.no + '">💸 رجّعت الزيادة (' + (-o.balance) + ' ج)</button></div></div>' : '') +

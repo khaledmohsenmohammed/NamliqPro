@@ -64,7 +64,7 @@ const store = {
   del(k){ try { localStorage.removeItem(k); } catch (e) {} }
 };
 // دوال بتقرا بس: ما بتخليش التاب التاني محتاج تحديث
-const READS = ['getOrderData', 'getOpenOrders', 'checkDiscount', 'getOrderForEdit', 'adminData', 'adminRange', 'orderHistory', 'getExpenses'];
+const READS = ['getOrderData', 'getOpenOrders', 'checkDiscount', 'getOrderForEdit', 'adminData', 'adminRange', 'searchOrders', 'orderHistory', 'getExpenses'];
 let me = null, tab = '', stale = {};
 
 function errText(e) {

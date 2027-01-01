@@ -144,6 +144,7 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 
   <div id="openv" class="hide">
     <div id="omsg" style="color:#2F6B3E;font-weight:600;min-height:20px;margin-bottom:6px"></div>
+    <input id="osearch" type="search" placeholder="🔎 رقم التليفون أو رقم الأوردر أو اسم العميلة" autocomplete="off" style="margin-bottom:10px">
     <div id="olist"></div>
   </div>
 
@@ -512,6 +513,22 @@ $('ptype').addEventListener('change', () => {
 });
 $('pamt').addEventListener('input', () => $('pamt').classList.remove('bad'));
 
+// بحث في المفتوحة: نفس orderHit_ في Code.gs
+function orderHit(o, q) {
+  const lat = v => String(v == null ? '' : v).replace(/[٠-٩]/g, x => '٠١٢٣٤٥٦٧٨٩'.indexOf(x)).trim();
+  const t = lat(q), d = t.replace(/[\s\-+().\/#]/g, '');
+  if (!d) return false;
+  if (/^\d+$/.test(d)) {
+    if (Number(d) === o.no) return true;
+    if (t[0] === '#' || d.length < 4) return false;
+    const key = v => v.replace(/^0*20(?=1\d{9}$)/, '').replace(/^0+/, '');
+    const k = key(d), tel = key(lat(o.phone).replace(/\D/g, ''));
+    return ('0' + tel).includes(d) || (k.length >= 7 && tel.includes(k));
+  }
+  const name = areaKey(lat(o.name)), flat = name.replace(/ /g, ''), words = areaKey(t).split(' ');
+  return areaKey(t).length >= 2 && words.every(w => name.includes(w) || flat.includes(w));
+}
+
 let openList = [];
 async function loadOpen(silent) {
   try {
@@ -526,7 +543,8 @@ async function loadOpen(silent) {
 function renderOpen() {
   const late = openList.filter(o => o.late).length;
   $('ocount').textContent = openList.length ? '(' + openList.length + (late ? ' · ' + late + ' متأخر' : '') + ')' : '';
-  $('olist').innerHTML = openList.length ? openList.map(o => {
+  const q = $('osearch').value.trim(), list = q ? openList.filter(o => orderHit(o, q)) : openList;
+  $('olist').innerHTML = list.length ? list.map(o => {
     const tel = String(o.phone).replace(/\D/g, '');
     return '<div class="ocard' + (o.late ? ' late' : '') + '">' +
       '<div class="orow"><b>#' + o.no + ' · ' + esc(o.area) + '</b><span class="pill">' + esc(o.status) + '</span></div>' +
@@ -535,7 +553,7 @@ function renderOpen() {
       '<div class="orow"><span>⏰ ' + esc(o.dueText) + '</span>' + (o.late ? '<span class="out">متأخر</span>' : '') + '</div>' +
       '<div>' + esc(o.items) + '</div>' +
       (o.extras || []).map(x => extraLine(o, x)).join('') +
-      (o.name || o.address ? '<div class="sub">' + esc([o.name, o.address].filter(Boolean).join(' · ')) + '</div>' : '') +
+      (q || o.name || o.address ? '<div class="sub">' + esc([q ? '📞 ' + o.phone : '', o.name, o.address].filter(Boolean).join(' · ')) + '</div>' : '') +
       (o.notes ? '<div class="sub">📝 ' + esc(o.notes) + '</div>' : '') +
       (o.discount ? '<div class="dline">' + discLabel(o.sub, o.discountPct, o.discount) + '</div>' : '') +
       '<div class="sub">' + (o.balance > 0 ? '💵 يتحصّل <b>' + o.balance + ' ج</b>' + (o.paid > 0 ? ' (مدفوع ' + o.paid + ' ' + esc(o.payMethod) + ')' : '') : o.balance < 0 ? '<span class="out">💸 لازم يترجع للعميلة ' + (-o.balance) + ' ج</span> (مدفوع ' + o.paid + ' ' + esc(o.payMethod) + ')' : '💳 مدفوع كامل (' + esc(o.payMethod) + ')') + '</div>' +
@@ -547,8 +565,9 @@ function renderOpen() {
       '</div><div style="display:flex;gap:6px;margin-top:6px"><button class="btn sec" style="flex:1.4;padding:9px 4px;font-size:14px" data-a="edit" data-n="' + o.no + '">✏️ أصناف وخصم</button>' +
       '<button class="btn sec" style="flex:1;padding:9px 4px;font-size:14px" data-a="extra" data-n="' + o.no + '">➕ إضافة</button>' +
       '<button class="btn sec" style="flex:1;padding:9px 4px;font-size:14px" data-a="date" data-n="' + o.no + '">📅 التاريخ</button></div><div class="xbox"></div></div>';
-  }).join('') : '<div class="card" style="text-align:center">مفيش أوردرات مفتوحة 👌</div>';
+  }).join('') : '<div class="card" style="text-align:center">' + (q && openList.length ? 'مفيش أوردر مفتوح بالبحث ده' : 'مفيش أوردرات مفتوحة 👌') + '</div>';
 }
+$('osearch').addEventListener('input', renderOpen);
 
 /* ---------- إضافة على أوردر (اختياري) ---------- */
 function extraLine(o, x) {

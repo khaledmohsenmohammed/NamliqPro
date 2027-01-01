@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--rose:#C96F7E;--blush:#F7E1DE;--mul:#4A2335;--cream:#FFFAF8;--line:#EBD5D2;--red:#B3261E;--muted:#8A6F76}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;font-family:Cairo,Tahoma,sans-serif;background:var(--cream);color:var(--mul);height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+header{background:var(--mul);color:#fff;padding:10px 12px 0;flex:0 0 auto}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+h1{font-size:16px;margin:0}
+.who{font-weight:400;font-size:13px;opacity:.85}
+.hbtn{background:none;border:1px solid rgba(255,255,255,.4);color:#fff;border-radius:10px;padding:6px 10px;font:inherit;font-size:13px;cursor:pointer}
+.tabs{display:flex;gap:6px;margin-top:10px}
+.tabs button{flex:1;border:none;border-radius:12px 12px 0 0;padding:10px 6px;font:inherit;font-weight:700;font-size:15px;cursor:pointer;background:rgba(255,255,255,.14);color:#fff}
+.tabs button.on{background:var(--cream);color:var(--mul)}
+.tabs button:focus-visible,.hbtn:focus-visible{outline:2px solid var(--rose);outline-offset:2px}
+#frames{flex:1 1 auto;min-height:0;position:relative}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:none;background:var(--cream)}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;width:min(420px,calc(100% - 24px));margin:16px auto}
+label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
+input{width:100%;font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--mul)}
+.btn{width:100%;margin-top:14px;border:none;border-radius:12px;padding:13px 18px;font:inherit;font-weight:700;font-size:16px;cursor:pointer;background:var(--mul);color:#fff}
+.btn:disabled{opacity:.6}
+.out{color:var(--red);font-weight:600;font-size:14px;margin-top:8px}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>نملية · الإدارة <span class="who" id="who"></span></h1>
+    <div id="acts" class="hide">
+      <button class="hbtn" id="refresh">تحديث</button>
+      <button class="hbtn" id="logout">خروج</button>
+    </div>
+  </div>
+  <div class="tabs hide" id="tabs" role="tablist">
+    <button role="tab" data-t="order">🛒 الأوردر</button>
+    <button role="tab" data-t="admin">💼 الأدمن</button>
+  </div>
+  <div style="height:10px" id="pad"></div>
+</header>
+
+<form id="login" class="card hide">
+  <b>دخول الإدارة</b>
+  <label for="lpin">رقمك السري</label>
+  <input id="lpin" type="password" inputmode="numeric" autocomplete="off">
+  <div class="out" id="lerr" role="alert"></div>
+  <button class="btn" id="lgo">دخول</button>
+</form>
+<div id="wait" class="card" style="text-align:center">بيحمّل…</div>
+<div id="frames" class="hide"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const K = 'namlia_team_pin', K_TAB = 'namlia_team_tab';
+const store = {
+  get(k){ try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+  set(k, v){ try { localStorage.setItem(k, v); } catch (e) {} },
+  del(k){ try { localStorage.removeItem(k); } catch (e) {} }
+};
+// دوال بتقرا بس: ما بتخليش التاب التاني محتاج تحديث
+const READS = ['getOrderData', 'getOpenOrders', 'checkDiscount', 'getOrderForEdit', 'adminData', 'adminRange', 'orderHistory', 'getExpenses'];
+let me = null, tab = '', stale = {};
+
+function errText(e) {
+  const m = String((e && e.message) || e || '');
+  if (m.includes('BAD_PIN')) return 'الرقم السري غلط';
+  if (m.includes('LOCKED')) return 'محاولات غلط كتير. استنى 10 دقايق وجرب تاني';
+  return m.replace(/^(Error|Exception):\s*/, '') || 'حصلت مشكلة في الاتصال. جرب تاني';
+}
+function screen(id) {
+  ['login', 'wait', 'frames'].forEach(x => $(x).classList.toggle('hide', x !== id));
+  ['acts', 'tabs'].forEach(x => $(x).classList.toggle('hide', id !== 'frames'));
+  $('pad').classList.toggle('hide', id === 'frames');
+}
+function out(msg) {
+  store.del(K); me = null; tab = ''; stale = {};
+  $('frames').textContent = ''; $('who').textContent = '';
+  $('lpin').value = ''; $('lerr').textContent = msg || '';
+  screen('login'); $('lpin').focus();
+}
+
+async function login(pin) {
+  screen('wait');
+  try {
+    const r = await new Promise((ok, bad) => google.script.run.withSuccessHandler(ok).withFailureHandler(bad).teamLogin(pin));
+    me = { pin, name: r.name, pages: r.pages };
+    store.set(K, pin);
+    $('who').textContent = '· ' + r.name;
+    screen('frames');
+    openTab(store.get(K_TAB) === 'admin' ? 'admin' : 'order');
+  } catch (e) {
+    const t = String((e && e.message) || e || '');
+    // مشكلة نت ما تمسحش الرقم المحفوظ
+    if (/BAD_PIN|LOCKED/.test(t)) return out(errText(e));
+    $('lpin').value = pin; $('lerr').textContent = errText(e); screen('login');
+  }
+}
+
+// الصفحة اللي جوه بتكلم السيرفر من هنا، والبيانات بتعدي كنص علشان كل صفحة ليها كائناتها
+function runFor(kind, ok, bad) {
+  return new Proxy({}, { get(_, fn) {
+    if (fn === 'withSuccessHandler') return h => runFor(kind, h, bad);
+    if (fn === 'withFailureHandler') return h => runFor(kind, ok, h);
+    return (...args) => google.script.run
+      .withSuccessHandler(v => {
+        if (READS.indexOf(fn) < 0) stale[kind === 'order' ? 'admin' : 'order'] = true;
+        if (ok) ok(v);
+      })
+      .withFailureHandler(e => { if (bad) bad(e); })[fn](...JSON.parse(JSON.stringify(args)));
+  } });
+}
+window.teamFrame = kind => ({ team: { pin: me.pin, name: me.name, out }, google: { script: { run: runFor(kind) } } });
+
+function openTab(k) {
+  tab = k; store.set(K_TAB, k);
+  document.querySelectorAll('#tabs button').forEach(b => { b.classList.toggle('on', b.dataset.t === k); b.setAttribute('aria-selected', b.dataset.t === k); });
+  let f = $('f_' + k);
+  if (!f) {
+    f = document.createElement('iframe');
+    f.id = 'f_' + k; f.title = k === 'order' ? 'الأوردر' : 'الأدمن';
+    const boot = '<script>{const t = parent.teamFrame("' + k + '"); window.NAMLIA_TEAM = t.team; window.google = t.google;}<\/script>';
+    f.srcdoc = me.pages[k].replace('<head>', () => '<head>' + boot);
+    $('frames').append(f);
+  } else if (stale[k] && f.contentWindow.teamSync) f.contentWindow.teamSync();
+  stale[k] = false;
+  document.querySelectorAll('#frames iframe').forEach(x => x.classList.toggle('hide', x !== f));
+}
+
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { if (tab !== b.dataset.t) openTab(b.dataset.t); });
+$('refresh').onclick = () => { const f = $('f_' + tab), b = f && f.contentDocument.getElementById('refresh'); if (b) b.click(); };
+$('logout').onclick = () => out();
+$('login').onsubmit = e => {
+  e.preventDefault();
+  const p = $('lpin').value.trim();
+  if (!p) return $('lerr').textContent = 'اكتب الرقم السري';
+  login(p);
+};
+if (store.get(K)) login(store.get(K)); else out();
+</script>
+</body>
+</html>

@@ -147,9 +147,10 @@ const MENU_PRODUCTS = [
 /* ============================== الصفحات ============================== */
 
 function doGet(e) {
-  const page = e && e.parameter && e.parameter.page === 'admin' ? 'Admin' : 'Order';
+  const want = e && e.parameter && e.parameter.page;
+  const page = want === 'admin' ? 'Admin' : want === 'team' ? 'Team' : 'Order';
   return HtmlService.createHtmlOutputFromFile(page)
-    .setTitle(page === 'Admin' ? 'نملية | الأدمن' : 'نملية | أوردر جديد')
+    .setTitle({ Admin: 'نملية | الأدمن', Team: 'نملية | الإدارة', Order: 'نملية | أوردر جديد' }[page])
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1');
 }
 
@@ -160,6 +161,7 @@ function onOpen() {
     .addItem('1. تجهيز الشيت (أول مرة)', 'setup')
     .addItem('2. ضبط الأرقام السرية', 'setPins')
     .addItem('3. ربط تليجرام', 'connectTelegram')
+    .addItem('4. أرقام صفحة الإدارة (خالد واسراء)', 'setTeamPins')
     .addSeparator()
     .addItem('رسالة تجربة على تليجرام', 'testTelegram')
     .addItem('ابعت الملخص اليومي دلوقتي', 'dailySummary')
@@ -254,10 +256,62 @@ function setPins() {
   const staff = s.getResponseText().trim();
   if (!/^\d{4,}$/.test(staff)) return ui.alert('لازم 4 أرقام أو أكتر.');
   if (staff === admin) return ui.alert('رقم صفحة الأوردر لازم يكون مختلف عن رقم الأدمن.');
+  if (pinTaken_(admin) || pinTaken_(staff)) return ui.alert('فيه رقم منهم مستخدم في صفحة الإدارة. اختار رقم تاني.');
 
   props_().setProperties({ ADMIN_PIN: admin, STAFF_PIN: staff });
   ui.alert('اتحفظوا ✅\n\nالخطوة الجاية: "3. ربط تليجرام".');
 }
+
+// صفحة الإدارة: رقم لكل واحد، بيفتح الأوردر والأدمن، والتسجيل بيبقى باسمه
+const TEAM = [{ name: 'خالد', key: 'PIN_KHALED' }, { name: 'اسراء', key: 'PIN_ESRAA' }];
+
+function setTeamPins() {
+  const ui = SpreadsheetApp.getUi();
+  for (let i = 0; i < TEAM.length; i++) {
+    const t = TEAM[i], has = !!props_().getProperty(t.key);
+    const r = ui.prompt('رقم ' + t.name + ' لصفحة الإدارة', 'اكتب رقم سري لـ' + t.name + ' (6 أرقام أو أكتر، ومختلف عن أي رقم تاني). بيفتح كل حاجة: الأوردرات والأسعار والمرتبات والمكسب.\n\n' +
+      (has ? 'فيه رقم متسجل. سيبه فاضي لو مش هتغيره، واكتب 0 لو عاوز تقفل الدخول.' : 'لسه مفيش رقم متسجل.'), ui.ButtonSet.OK_CANCEL);
+    if (r.getSelectedButton() !== ui.Button.OK) return;
+    try { saveTeamPin_(t.key, r.getResponseText()); } catch (e) { return ui.alert(e.message); }
+  }
+  ui.alert('تمام ✅\n\nمسجل دلوقتي: ' + (TEAM.filter(t => props_().getProperty(t.key)).map(t => t.name).join(' و ') || 'ولا حد') + '\n\nرابط الصفحة من "روابط الصفحات".');
+}
+
+// فاضي = ما يتغيرش، 0 = يقفل دخول الشخص ده
+function saveTeamPin_(key, text) {
+  const v = String(text || '').trim();
+  if (!v) return;
+  if (v === '0') { props_().setProperty(key, ''); return; }
+  if (!/^\d{6,}$/.test(v)) throw new Error('لازم 6 أرقام أو أكتر.');
+  const p = props_();
+  if (pinTaken_(v, key) || v === String(p.getProperty('ADMIN_PIN')) || v === String(p.getProperty('STAFF_PIN'))) throw new Error('الرقم ده مستخدم قبل كده. لازم يكون مختلف.');
+  p.setProperty(key, v);
+}
+
+function pinTaken_(pin, exceptKey) { return TEAM.some(t => t.key !== exceptKey && props_().getProperty(t.key) === String(pin)); }
+
+// اسم صاحب الرقم، أو فاضي
+function teamOf_(pin) {
+  const p = String(pin == null ? '' : pin);
+  const t = p && TEAM.find(x => props_().getProperty(x.key) === p);
+  return t ? t.name : '';
+}
+
+// بيرجع الصفحتين بعد الرقم السري بس، علشان الرابط لوحده ما يفتحش حاجة
+function teamLogin(pin) {
+  if (!TEAM.some(t => props_().getProperty(t.key))) throw new Error('أرقام صفحة الإدارة لسه ما اتضبطتش. من الشيت: قايمة نملية ثم "أرقام صفحة الإدارة"');
+  guardPin_('team', pin, '');
+  const html = f => HtmlService.createHtmlOutputFromFile(f).getContent();
+  return { name: ACTOR, pages: { order: html('Order'), admin: html('Admin') } };
+}
+
+// صاحب الرقم في الطلب الحالي. بيتحدد من الرقم نفسه في guardPin_، مش من اللي الصفحة بتبعته
+let ACTOR = '';
+function actor_() { return ACTOR || 'الأدمن'; }
+function staffName_(d) { return ACTOR || clean_(d.staff, 40) || 'غير معروف'; }
+function byOf_(role, d) { return role === 'admin' ? actor_() : staffName_(d); }
+// رقم الإدارة بيفتح الصفحتين: تاب الأوردر بيبعت staff وبيرسم الأوردرات المفتوحة، وتاب الأدمن بيرسم بيانات الأدمن
+function viewFor_(role, d) { return role === 'admin' && !(ACTOR && d && d.staff) ? adminData_() : openOrders_(); }
 
 function connectTelegram() {
   const ui = SpreadsheetApp.getUi();
@@ -296,7 +350,7 @@ function showLinks() {
   const url = ScriptApp.getService().getUrl();
   const ui = SpreadsheetApp.getUi();
   if (!url) return ui.alert('لسه ما عملتش نشر. من محرر السكريبت: Deploy ثم New deployment ثم Web app.');
-  ui.alert('صفحة الأوردر:\n' + url + '\n\nصفحة الأدمن:\n' + url + '?page=admin\n\nلو الرابط آخره /dev انسخ الرابط اللي آخره /exec من شاشة Deploy.');
+  ui.alert('صفحة الأوردر:\n' + url + '\n\nصفحة الأدمن:\n' + url + '?page=admin\n\nصفحة الإدارة (خالد واسراء):\n' + url + '?page=team\n\nلو الرابط آخره /dev انسخ الرابط اللي آخره /exec من شاشة Deploy.');
 }
 
 function clearSampleData() {
@@ -351,7 +405,7 @@ function getOrderData(pin) {
 function submitOrder(o) {
   o = o || {};
   checkStaff_(o.pin);
-  const staff = clean_(o.staff, 40) || 'غير معروف';
+  const staff = staffName_(o);
   const phone = String(o.phone || '').replace(/\D/g, '');
   if (phone.length < 7 || phone.length > 11) throw new Error('رقم التليفون لازم يكون من 7 لـ 11 رقم (موبايل أو أرضي)');
   const area = readAreas_().find(a => a.name === o.area);
@@ -457,7 +511,7 @@ function getOpenOrders(pin) {
 function staffUpdateOrder(pin, d) {
   checkStaff_(pin);
   d = d || {};
-  const staff = clean_(d.staff, 40) || 'غير معروف';
+  const staff = staffName_(d);
   let text = '';
   withLock_(() => {
     const r = findOrderRow_(d.no);
@@ -519,7 +573,7 @@ function staffUpdateOrder(pin, d) {
 function staffCount(pin, d) {
   checkStaff_(pin);
   d = d || {};
-  const staff = clean_(d.staff, 40) || 'غير معروف';
+  const staff = staffName_(d);
   const list = Array.isArray(d.items) ? d.items.slice(0, 500) : [];
   const lines = [];
   withLock_(() => {
@@ -614,7 +668,7 @@ function getOrderForEdit(pin, no) {
 function editOrder(pin, d) {
   const role = pinRole_(pin);
   d = d || {};
-  const by = role === 'admin' ? 'الأدمن' : (clean_(d.staff, 40) || 'غير معروف');
+  const by = byOf_(role, d);
   let text = '', tgMsg = 0, full = '', lows = [];
   withLock_(() => {
     const o = editableRow_(d.no);
@@ -692,7 +746,7 @@ function editOrder(pin, d) {
   if (tgMsg) editTelegram_(tgMsg, full);
   sendTelegramMsg_(text, tgMsg);
   if (lows.length) sendTelegram_(lowText_(lows));
-  return role === 'admin' ? adminData_() : openOrders_();
+  return viewFor_(role, d);
 }
 
 /* ========================= إضافة على الأوردر ========================= */
@@ -729,7 +783,7 @@ function setOrderTotal_(o, total) {
 function addExtra(pin, d) {
   const role = pinRole_(pin);
   d = d || {};
-  const by = role === 'admin' ? 'الأدمن' : (clean_(d.staff, 40) || 'غير معروف');
+  const by = byOf_(role, d);
   const ship = !!d.ship, desc = clean_(d.desc, 100) || (ship ? EXTRA_SHIP : ''), price = round2_(Number(d.price)), method = String(d.method || '');
   if (!desc) throw new Error('اكتب وصف الإضافة');
   if (d.price === '' || d.price == null || !isFinite(price) || price < 0 || price > 100000) throw new Error('اكتب سعر الإضافة صح');
@@ -750,14 +804,14 @@ function addExtra(pin, d) {
     tgMsg = o.tgMsg;
   });
   sendTelegramMsg_(text, tgMsg);
-  return role === 'admin' ? adminData_() : openOrders_();
+  return viewFor_(role, d);
 }
 
 // d: {no, id, staff}. لو الإضافة كانت مدفوعة، الزيادة بتظهر "لازم يترجع للعميلة"
 function cancelExtra(pin, d) {
   const role = pinRole_(pin);
   d = d || {};
-  const by = role === 'admin' ? 'الأدمن' : (clean_(d.staff, 40) || 'غير معروف');
+  const by = byOf_(role, d);
   let text, tgMsg;
   withLock_(() => {
     const o = extraOrder_(d.no, role), x = o.extras.find(e => e.id === String(d.id));
@@ -771,14 +825,14 @@ function cancelExtra(pin, d) {
     tgMsg = o.tgMsg;
   });
   sendTelegramMsg_(text, tgMsg);
-  return role === 'admin' ? adminData_() : openOrders_();
+  return viewFor_(role, d);
 }
 
 // بيجهز التوصيل اللي هيتسجل عليه دفع أو تراجع، وبعد fn يسجل التغيير ويبلّغ الجروب
 function courierMove_(pin, d, fn) {
   const role = pinRole_(pin);
   d = d || {};
-  const by = role === 'admin' ? 'الأدمن' : (clean_(d.staff, 40) || 'غير معروف');
+  const by = byOf_(role, d);
   let text, tgMsg;
   withLock_(() => {
     const o = extraOrder_(d.no, role, true), x = o.extras.find(e => e.id === String(d.id));
@@ -791,7 +845,7 @@ function courierMove_(pin, d, fn) {
     tgMsg = o.tgMsg;
   });
   sendTelegramMsg_(text, tgMsg);
-  return role === 'admin' ? adminData_() : openOrders_();
+  return viewFor_(role, d);
 }
 
 // d: {no, id, amount, method, staff}. مش بيدخل شيت المدفوعات لأنه فلوس العميلات بس
@@ -942,8 +996,8 @@ function addPayment(pin, no, amount, method) {
     if (String(cur[OC.STATUS - 1]) === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى');
     const bal = balanceOf_(cur);
     if (!(amount > 0) || amount > bal) throw new Error('المبلغ لازم يكون أكبر من صفر ومش أكتر من الباقي (' + bal + ' ج)');
-    left = recordPayment_(r, cur, amount, method, '', 'الأدمن', 'دفعة');
-    logChange_(no, 'الأدمن', 'دفعة', amount + ' ج (' + method + ')' + (left > 0 ? ' · الباقي ' + left + ' ج' : ' · الحساب خالص'), cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
+    left = recordPayment_(r, cur, amount, method, '', actor_(), 'دفعة');
+    logChange_(no, actor_(), 'دفعة', amount + ' ج (' + method + ')' + (left > 0 ? ' · الباقي ' + left + ' ج' : ' · الحساب خالص'), cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
   });
   sendTelegram_('💰 دفعة على أوردر #' + no + ': ' + amount + ' ج (' + method + ')' + (left > 0 ? '\nالباقي: ' + left + ' ج' : '\n💳 الحساب خالص'));
   return adminData_();
@@ -960,8 +1014,8 @@ function giveBackExtra(pin, no, method) {
     if (String(cur[OC.STATUS - 1]) === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى. استخدم "رجّعت الفلوس" في تاب الملغية');
     extra = round2_(-balanceOf_(cur));
     if (!(extra > 0)) throw new Error('مفيش فلوس زيادة على الأوردر ده');
-    recordPayment_(r, cur, -extra, method, '', 'الأدمن', 'رجوع فلوس زيادة');
-    logChange_(no, 'الأدمن', 'الفلوس اترجعت', 'اترجع للعميلة ' + extra + ' ج (' + method + ')', cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
+    recordPayment_(r, cur, -extra, method, '', actor_(), 'رجوع فلوس زيادة');
+    logChange_(no, actor_(), 'الفلوس اترجعت', 'اترجع للعميلة ' + extra + ' ج (' + method + ')', cur[OC.TOTAL - 1], cur[OC.TOTAL - 1]);
   });
   sendTelegram_('💸 اترجع للعميلة ' + extra + ' ج (' + method + ') · أوردر #' + no + '\n✍️ سجّلها: الأدمن');
   return adminData_();
@@ -1017,7 +1071,7 @@ function addProduct(pin, d) {
     let code;
     do { code = 'P' + String(nextNumber_('PRODUCT_NO', 0)).padStart(3, '0'); } while (all.some(p => p.code === code));
     appendProduct_([code, safe_(name), d.cat, safe_(unit), cost, margin, price, 0, min, true, new Date()]);
-    logPrice_({ code, name }, '', price, 'صنف جديد', 'الأدمن');
+    logPrice_({ code, name }, '', price, 'صنف جديد', actor_());
   });
   return adminData_();
 }
@@ -1040,7 +1094,7 @@ function receiveStock(pin, d) {
       sh_(SH.PRODUCTS).getRange(p.row, PC.COST).setValue(cost);
       p.cost = cost;
     }
-    addMove_(p, 'استلام', qty, cost, '', '', 'الأدمن', expiry || '');
+    addMove_(p, 'استلام', qty, cost, '', '', actor_(), expiry || '');
     msg.push('📦 استلام: ' + qty + ' ' + p.unit + ' ' + p.name + ' بسعر شرا ' + cost + ' ج', 'الرصيد بقى: ' + p.qty);
     const np = Number(d.newPrice);
     if (np > 0 && np !== p.price) {
@@ -1112,7 +1166,7 @@ function recordWaste(pin, d) {
     if (qty > p.qty) throw new Error('الكمية أكبر من الرصيد (' + p.qty + ')');
     const before = p.qty;
     setQty_(p, p.qty - qty);
-    addMove_(p, 'هالك', -qty, p.cost, '', reason, 'الأدمن', '');
+    addMove_(p, 'هالك', -qty, p.cost, '', reason, actor_(), '');
     text = '🗑️ هالك: ' + qty + ' ' + p.unit + ' ' + p.name + ' (' + reason + ')\nالخسارة: ' + round2_(qty * p.cost) + ' ج · الرصيد: ' + p.qty;
     if (before > p.min && p.qty <= p.min) low = p;
   });
@@ -1132,7 +1186,7 @@ function recordCount(pin, d) {
     const diff = round2_(actual - p.qty);
     if (diff === 0) return;
     setQty_(p, actual);
-    addMove_(p, 'جرد', diff, p.cost, '', 'فرق جرد', 'الأدمن', '');
+    addMove_(p, 'جرد', diff, p.cost, '', 'فرق جرد', actor_(), '');
     text = '📋 جرد ' + p.name + ': الفرق ' + (diff > 0 ? '+' : '') + diff + ' ' + p.unit + ' · الرصيد: ' + actual;
   });
   if (text) sendTelegram_(text);
@@ -1161,12 +1215,12 @@ function setOrderStatus(pin, no, status, reason, note) {
     const old = String(cell.getValue());
     if (old === status) return;
     if (old === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى ومينفعش يرجع. اعمل أوردر جديد.');
-    if (status === STATUS.CANCEL) { cancelOrderStock_(no, 'الأدمن'); cancelled = true; refund = Number(s.getRange(i + 2, OC.PAID).getValue()) || 0; ensureCancelCol_(s); s.getRange(i + 2, OC.CANCEL_REASON).setValue(safe_(why + ' · ' + fmtDue_(new Date()))); }
+    if (status === STATUS.CANCEL) { cancelOrderStock_(no, actor_()); cancelled = true; refund = Number(s.getRange(i + 2, OC.PAID).getValue()) || 0; ensureCancelCol_(s); s.getRange(i + 2, OC.CANCEL_REASON).setValue(safe_(why + ' · ' + fmtDue_(new Date()))); }
     cell.setValue(status);
     if (status === STATUS.DONE) s.getRange(i + 2, OC.DELIVERED).setValue(new Date());
     const tot = s.getRange(i + 2, OC.TOTAL).getValue();
-    if (status === STATUS.CANCEL) logChange_(no, 'الأدمن', 'إلغاء', why + (refund ? ' · كانت دافعة ' + refund + ' ج' : ''), tot, tot);
-    else logChange_(no, 'الأدمن', 'تغيير حالة', old + ' ← ' + status, tot, tot);
+    if (status === STATUS.CANCEL) logChange_(no, actor_(), 'إلغاء', why + (refund ? ' · كانت دافعة ' + refund + ' ج' : ''), tot, tot);
+    else logChange_(no, actor_(), 'تغيير حالة', old + ' ← ' + status, tot, tot);
   });
   if (cancelled) sendTelegram_('❌ أوردر #' + no + ' اتلغى والكميات رجعت المخزون' + '\n📝 السبب: ' + why + (refund ? '\n💸 العميلة كانت دافعة ' + refund + ' ج، لازم يترجعولها' : ''));
   return adminData_();
@@ -1194,7 +1248,7 @@ function markRefunded(pin, no, method) {
     if (String(c.getValue()).trim()) throw new Error('الفلوس دي متسجل إنها اترجعت قبل كده');
     c.setValue(paid + ' ج · ' + method + ' · ' + Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm'));
     const tot = s.getRange(i + 2, OC.TOTAL).getValue();
-    logChange_(no, 'الأدمن', 'الفلوس اترجعت', paid + ' ج (' + method + ')', tot, tot);
+    logChange_(no, actor_(), 'الفلوس اترجعت', paid + ' ج (' + method + ')', tot, tot);
   });
   sendTelegram_('💸 فلوس أوردر #' + no + ' الملغي اترجعت للعميلة: ' + paid + ' ج (' + method + ')');
   return adminData_();
@@ -1453,11 +1507,14 @@ function guardPin_(kind, pin, want) {
   const cache = CacheService.getScriptCache();
   const key = 'fail_' + kind;
   const fails = Number(cache.get(key)) || 0;
+  ACTOR = '';
   if (fails >= 5) throw new Error('LOCKED');
-  if (String(pin || '') !== String(want)) {
+  const who = teamOf_(pin);
+  if (!who && (!want || String(pin || '') !== String(want))) {
     cache.put(key, String(fails + 1), 600);
     throw new Error('BAD_PIN');
   }
+  ACTOR = who;
 }
 
 function readProducts_() {
@@ -1508,7 +1565,7 @@ function changePrice_(p, price, reason) {
   const s = sh_(SH.PRODUCTS);
   s.getRange(p.row, PC.PRICE).setValue(price);
   s.getRange(p.row, PC.UPDATED).setValue(new Date());
-  logPrice_(p, p.price, price, reason, 'الأدمن');
+  logPrice_(p, p.price, price, reason, actor_());
   p.price = price;
 }
 
@@ -2105,7 +2162,7 @@ function saveCosting(pin, d) {
       do { code = 'P' + String(nextNumber_('PRODUCT_NO', 0)).padStart(3, '0'); } while (all.some(x => x.code === code));
       const min = Number(d.new.min) >= 0 ? Number(d.new.min) : 0;
       appendProduct_([code, safe_(name), d.new.cat, safe_(clean_(d.new.unit, 20) || 'كيلو'), cost, margin, price, 0, min, true, new Date()]);
-      logPrice_({ code, name }, '', price, 'صنف جديد', 'الأدمن');
+      logPrice_({ code, name }, '', price, 'صنف جديد', actor_());
       p = findProduct_(code);
       msg.push('🧮 صنف جديد ' + name + ': تكلفة ' + cost + ' ج · ربح ' + margin + '% · بيع ' + price + ' ج');
     } else {
@@ -2443,11 +2500,11 @@ function buildLines_(items, no, all) {
   });
 }
 
-// الأدمن أو خلود واسراء
+// admin (الأدمن أو صفحة الإدارة) أو staff (صفحة الأوردر)
 function pinRole_(pin) {
   const admin = props_().getProperty('ADMIN_PIN'), staff = props_().getProperty('STAFF_PIN');
   const p = String(pin || '');
-  if (admin && p === String(admin)) { checkAdmin_(pin); return 'admin'; }
+  if (teamOf_(p) || (admin && p === String(admin))) { checkAdmin_(pin); return 'admin'; }
   if (staff && p === String(staff)) { checkStaff_(pin); return 'staff'; }
   // رقم غلط: بيتحسب على الاتنين علشان محدش يجرب رقم الأدمن من غير قفل
   let err = null;

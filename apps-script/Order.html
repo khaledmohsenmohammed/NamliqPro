@@ -65,6 +65,7 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 .ebox .item{padding:8px 0}
 .etot{background:var(--blush);border-radius:10px;padding:8px 10px;margin-top:10px;font-size:14px}
 .good{color:#2F6B3E}
+.team header{display:none}
 </style>
 </head>
 <body>
@@ -192,10 +193,13 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// جوه صفحة الإدارة (Team.html): الرقم والاسم بييجوا منها، والدخول والخروج بتوعها
+const TEAM = window.NAMLIA_TEAM || null;
+if (TEAM) document.documentElement.classList.add('team');
 const store = {
-  get(k){ try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
-  set(k, v){ try { localStorage.setItem(k, v); } catch (e) {} },
-  del(k){ try { localStorage.removeItem(k); } catch (e) {} }
+  get(k){ if (TEAM && k === K_PIN) return TEAM.pin; if (TEAM && k === K_NAME) return TEAM.name; try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+  set(k, v){ if (TEAM) return; try { localStorage.setItem(k, v); } catch (e) {} },
+  del(k){ if (TEAM) return; try { localStorage.removeItem(k); } catch (e) {} }
 };
 const K_PIN = 'namlia_staff_pin', K_NAME = 'namlia_staff_name';
 const CAT_ORDER = ['العلب', 'أكياس الخضار', 'الأطباق', 'منوعات'];
@@ -259,6 +263,7 @@ async function load() {
 }
 
 function showLogin(msg) {
+  if (TEAM) return TEAM.out(msg);
   $('lname').value = store.get(K_NAME);
   $('lpin').value = '';
   $('lerr').textContent = msg || '';
@@ -784,6 +789,18 @@ $('esave').onclick = async () => {
   } finally {
     busy = false; $('esave').disabled = false; $('esave').textContent = 'حفظ التعديل';
   }
+};
+
+// تاب الأدمن غيّر حاجة: بيحدّث الأصناف والأوردرات من غير ما يمسح اللي مكتوب
+window.teamSync = async () => {
+  if (busy || !products.length) return;
+  try {
+    const d = await call('getOrderData', store.get(K_PIN));
+    products = d.products; areas = d.areas;
+    Object.keys(cart).forEach(c => { const p = products.find(x => x.code === c); if (!p || p.qty <= 0) delete cart[c]; else if (cart[c] > p.qty) cart[c] = p.qty; });
+    fillAreas(); render();
+    if (![...document.querySelectorAll('.xbox')].some(b => b.innerHTML)) loadOpen(true);
+  } catch (e) { if (/BAD_PIN|LOCKED|NO_PIN/.test(rawErr(e))) showLogin(errText(e)); }
 };
 
 load();

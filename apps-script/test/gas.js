@@ -116,7 +116,7 @@ function load(opts) {
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     Utilities: { formatDate },
     ScriptApp: { getProjectTriggers: () => [], newTrigger: () => chain(), deleteTrigger() {}, getService: () => ({ getUrl: () => 'https://example.test/exec' }) },
-    HtmlService: { createHtmlOutputFromFile: () => chain() },
+    HtmlService: { createHtmlOutputFromFile: f => ({ getContent: () => fs.readFileSync(path.join(__dirname, '..', f + '.html'), 'utf8'), setTitle() { return this; }, addMetaTag() { return this; } }) },
     UrlFetchApp: {
       fetch(url, o) {
         const method = /\/(\w+)(\?|$)/.exec(url)[1];

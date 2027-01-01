@@ -85,6 +85,7 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 .etab th{color:var(--muted);font-weight:600}
 .etab tr.t td{font-weight:700;border-bottom:none}
 .ibox{margin-top:8px;padding:10px;border-radius:10px;background:var(--cream);border:1px solid var(--line)}
+.team header{display:none}
 </style>
 </head>
 <body>
@@ -150,10 +151,13 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// جوه صفحة الإدارة (Team.html): الرقم والاسم بييجوا منها، والدخول والخروج بتوعها
+const TEAM = window.NAMLIA_TEAM || null;
+if (TEAM) document.documentElement.classList.add('team');
 const store = {
-  get(k){ try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
-  set(k, v){ try { localStorage.setItem(k, v); } catch (e) {} },
-  del(k){ try { localStorage.removeItem(k); } catch (e) {} }
+  get(k){ if (TEAM && k === K_PIN) return TEAM.pin; try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+  set(k, v){ if (TEAM) return; try { localStorage.setItem(k, v); } catch (e) {} },
+  del(k){ if (TEAM) return; try { localStorage.removeItem(k); } catch (e) {} }
 };
 const K_PIN = 'namlia_admin_pin';
 const UNITS = ['كيلو', 'نص كيلو', 'كيس', 'علبة', 'طبق', 'فطيرة', 'حلة', 'قطعة'];
@@ -236,6 +240,7 @@ async function setRange(from, to) {
 }
 const dmy = k => String(k).split('-').reverse().join('/');
 function showLogin(msg) {
+  if (TEAM) return TEAM.out(msg);
   $('lpin').value = '';
   $('lerr').textContent = msg || '';
   $('lerr').classList.toggle('hide', !msg);
@@ -249,6 +254,16 @@ $('lgo').onclick = () => {
 $('lpin').addEventListener('keydown', e => { if (e.key === 'Enter') $('lgo').click(); });
 $('logout').onclick = () => { store.del(K_PIN); D = null; showLogin(); };
 $('refresh').onclick = () => { if (!busy) load(); };
+// تاب الأوردر غيّر حاجة: بيحدّث الأرقام، والأوردرات لو مفيش فورم مفتوح
+window.teamSync = async () => {
+  if (busy || !D) return;
+  try {
+    D = await call('adminData', pin());
+    await refreshRange(); paintStats();
+    const typing = document.querySelector('.exb, .cx, .modal.show') || [...document.querySelectorAll('[data-pa]')].some(i => i.value);
+    if (current === 'ord' && !typing) V.ord();
+  } catch (e) { if (/BAD_PIN|LOCKED|NO_PIN/.test(rawErr(e))) showLogin(errText(e)); }
+};
 
 function paintStats() {
   $('s1').textContent = D.stats.todayCount;

@@ -112,9 +112,9 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
       <input id="phone" type="tel" inputmode="numeric" placeholder="01012345678 أو 3285786" dir="ltr" style="text-align:right">
       <label for="area">المنطقة *</label>
       <select id="area"></select>
-      <label for="omode">الأوردر جه إمتى؟ *</label>
-      <select id="omode"><option value="now">دلوقتي</option><option value="old">يوم أو وقت تاني (بيتسجل متأخر)</option></select>
-      <input id="odate" type="datetime-local" class="hide" style="margin-top:8px" aria-label="تاريخ الأوردر">
+      <label for="odate">تاريخ تسجيل الأوردر *</label>
+      <input id="odate" type="datetime-local">
+      <div class="sub" id="odmsg"></div>
       <label for="dmode">ميعاد التوصيل *</label>
       <select id="dmode"><option value="now">في أقرب وقت</option><option value="later">ميعاد محدد (حجز)</option></select>
       <input id="due" type="datetime-local" class="hide" style="margin-top:8px">
@@ -396,12 +396,9 @@ async function submit() {
   if (!items.length) return fail('اختار صنف واحد على الأقل');
   if (phone.length < 7 || phone.length > 11) return fail('رقم التليفون لازم يكون من 7 لـ 11 رقم (موبايل أو أرضي)', 'phone');
   if (!$('area').value) return fail('اختار المنطقة', 'area');
-  let orderDate = 0;
-  if ($('omode').value === 'old') {
-    orderDate = $('odate').value ? new Date($('odate').value).getTime() : 0;
-    if (!orderDate) return fail('اختار تاريخ الأوردر', 'odate');
-    if (orderDate > Date.now()) return fail('تاريخ الأوردر ما ينفعش يكون بعد دلوقتي', 'odate');
-  }
+  // صفر يعني محدش غيّر التاريخ، والسيرفر بيكتب وقته هو
+  const orderDate = oDateSet ? new Date($('odate').value).getTime() : 0;
+  if (orderDate > Date.now()) return fail('تاريخ الأوردر ما ينفعش يكون بعد دلوقتي', 'odate');
   let due = 0;
   if ($('dmode').value === 'later') {
     if (!$('due').value) return fail('اختار ميعاد التوصيل', 'due');
@@ -458,7 +455,7 @@ function done(r) {
   ['phone', 'cname', 'addr', 'notes', 'search', 'disc'].forEach(id => $(id).value = '');
   $('dmsg').textContent = ''; discQ = null; discKey = '';
   $('area').value = '';
-  $('omode').value = 'now'; $('odate').value = ''; $('odate').classList.add('hide');
+  oDateSet = false; tickDate(true);
   $('dmode').value = 'now'; $('due').value = ''; $('due').classList.add('hide');
   $('ptype').value = 'cod'; $('pamt').value = ''; $('pref').value = ''; $('pbox').classList.add('hide');
   $('dtitle').textContent = 'أوردر #' + r.orderNo + ' اتسجل';
@@ -476,7 +473,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && !busy && !Object.keys(cart).length && !$('main').classList.contains('hide')) load();
 });
 
-function dtLocal(ms) { return new Date(ms - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+function dtLocal(ms) { return new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
 function nextSlot() { return Math.ceil((Date.now() + 2 * 3600000) / 1800000) * 1800000; }
 $('dmode').addEventListener('change', () => {
   const later = $('dmode').value === 'later';
@@ -484,11 +481,27 @@ $('dmode').addEventListener('change', () => {
   if (later) { $('due').min = dtLocal(Date.now()); if (!$('due').value) $('due').value = dtLocal(nextSlot()); }
 });
 $('due').addEventListener('input', () => $('due').classList.remove('bad'));
-$('omode').addEventListener('change', () => {
-  $('odate').classList.toggle('hide', $('omode').value !== 'old');
-  $('odate').max = dtLocal(Date.now());
-});
-$('odate').addEventListener('input', () => $('odate').classList.remove('bad'));
+// تاريخ الأوردر الجديد: تاريخ النهارده مكتوب لوحده وماشي مع الساعة، لحد ما حد يغيّره
+let oDateSet = false;
+function tickDate(force) {
+  const f = $('odate'), now = dtLocal(Date.now());
+  f.max = now;
+  if (!oDateSet && (force === true || document.activeElement !== f)) f.value = now;
+  const other = oDateSet && f.value.slice(0, 10) !== now.slice(0, 10);
+  $('odmsg').innerHTML = !oDateSet ? 'تاريخ النهارده مكتوب لوحده. غيّره لو الأوردر جه في وقت تاني.' :
+    (other ? '<span class="out">مش تاريخ النهارده، وهيظهر عليه "اتسجل متأخر".</span> ' : 'التاريخ اتغيّر. ') + '<a href="#" id="onow">رجّعه لدلوقتي</a>';
+}
+function dateEdited() {
+  $('odate').classList.remove('bad');
+  oDateSet = !!$('odate').value && $('odate').value !== dtLocal(Date.now());
+  tickDate();
+}
+$('odate').addEventListener('input', dateEdited);
+$('odate').addEventListener('blur', () => { if (!$('odate').value) oDateSet = false; setTimeout(tickDate); });
+$('odmsg').addEventListener('click', e => { if (e.target.id !== 'onow') return; e.preventDefault(); oDateSet = false; $('odate').classList.remove('bad'); tickDate(true); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tickDate(); });
+setInterval(() => tickDate(), 15000);
+tickDate();
 $('ptype').addEventListener('change', () => {
   const t = $('ptype').value;
   $('pbox').classList.toggle('hide', t === 'cod');

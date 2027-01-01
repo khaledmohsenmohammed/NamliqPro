@@ -61,7 +61,6 @@ const MIN_PROFIT_PCT = 10;
 const INSTAPAY_REPLY = 'https://ipn.eg/S/kmmmoh/instapay/0YFdcq\n\nClick the link to send money to\nkmmmoh@instapay\nPowered by InstaPay';
 const INSTAPAY_WORDS = ['انستا', 'instapay', 'insta pay', 'insta', 'لينك الدفع', 'لنك الدفع', 'رابط الدفع', 'لينك دفع'];
 
-const ADMIN_URL = 'https://script.google.com/macros/s/AKfycbxNiIOv2ApV3YG7YT5wha9UC_-JJdC-pkwpsLxPOqWR_w_75rlBEPvditAXq-um8BjN/exec?page=admin';
 const PAY = { NONE: 'لسه', PART: 'عربون', FULL: 'مدفوع' };
 
 // الخامات وحسبة التكلفة ومخزون التغليف (الشيتات دي بتتعمل لوحدها أول ما تتحتاج)
@@ -1368,7 +1367,6 @@ function priceReview() {
     if (p.cost > 0 && p.price < s) low.push('• ' + p.name + ': ' + p.price + ' ج، والمقترح ' + s + ' ج (ربح ' + p.margin + '%)');
   });
   if (low.length) out.push('', '⚠️ أسعار أقل من نسبة الربح:', ...low);
-  out.push('', '🔗 ' + ADMIN_URL);
   sendTelegram_(out.join('\n'));
 }
 

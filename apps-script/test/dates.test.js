@@ -136,3 +136,49 @@ test('moving the date moves the sale to its own day', () => {
   const s = env.g.adminData(ADMIN).summary;
   assert.deepStrictEqual([s.today.value, s.yesterday.value], [0, 200]);
 });
+
+// خانة التاريخ في الأوردر الجديد، بصفحة وساعة وهميتين
+function dateField() {
+  const fs = require('fs'), path = require('path');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'Order.html'), 'utf8');
+  const a = html.indexOf('let oDateSet = false;'), b = html.indexOf('setInterval(() => tickDate()');
+  const helper = html.split('\n').find(l => l.startsWith('function dtLocal('));
+  assert.ok(a > 0 && b > a && helper);
+  const el = () => ({ value: '', innerHTML: '', on: {}, classList: { remove() {} }, addEventListener(k, f) { this.on[k] = f; } });
+  const els = { odate: el(), odmsg: el() }, clock = { now: new Date(2027, 0, 1, 19, 30).getTime() };
+  const D = class extends Date { constructor(...x) { super(...(x.length ? x : [clock.now])); } static now() { return clock.now; } };
+  const doc = { activeElement: null, hidden: false, addEventListener() {} };
+  const api = new Function('$', 'document', 'Date', 'setTimeout', helper + '\n' + html.slice(a, b) + '\nreturn { tickDate, set: () => oDateSet };')(id => els[id], doc, D, f => f());
+  api.tickDate();
+  return Object.assign(api, { f: els.odate, msg: els.odmsg, clock, doc, type(v) { els.odate.value = v; els.odate.on.input(); } });
+}
+
+test('the new order form fills today by itself and follows the clock until someone changes it', () => {
+  const p = dateField();
+  assert.strictEqual(p.f.value, '2027-01-01T19:30');
+  p.clock.now += 5 * 60000; p.tickDate();
+  assert.strictEqual(p.f.value, '2027-01-01T19:35');
+  assert.strictEqual(p.set(), false);
+  p.type('2026-12-30T14:00');
+  p.clock.now += 60000; p.tickDate();
+  assert.strictEqual(p.f.value, '2026-12-30T14:00');
+  assert.strictEqual(p.set(), true);
+  assert.match(p.msg.innerHTML, /اتسجل متأخر/);
+  p.type('2027-01-01T10:00');
+  assert.ok(p.set() && !/اتسجل متأخر/.test(p.msg.innerHTML));
+});
+
+test('opening the date field without a change, or clearing it, keeps today', () => {
+  const p = dateField();
+  p.doc.activeElement = p.f; p.clock.now += 3 * 60000; p.tickDate();
+  assert.strictEqual(p.f.value, '2027-01-01T19:30'); // مفتوحة: ما تتغيرش تحت إيده
+  p.doc.activeElement = null; p.f.on.blur();
+  assert.strictEqual(p.set(), false);
+  assert.strictEqual(p.f.value, '2027-01-01T19:33');
+  p.type(''); p.f.on.blur();
+  assert.strictEqual(p.f.value, '2027-01-01T19:33');
+  p.type('2026-12-30T14:00');
+  p.doc.activeElement = p.f; // لسه واقف في الخانة
+  p.msg.on.click({ target: { id: 'onow' }, preventDefault() {} });
+  assert.ok(!p.set() && p.f.value === '2027-01-01T19:33');
+});

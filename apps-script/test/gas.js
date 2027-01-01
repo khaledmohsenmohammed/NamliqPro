@@ -133,6 +133,7 @@ function load(opts) {
   vm.runInContext(code + '\n;globalThis.__k = { OC, SH, STATUS, PC };', ctx, { filename: 'Code.gs' });
   const env = { g: ctx, k: ctx.__k, ss, tg, store, sheet: n => sheets[n] };
   env.product = code => ctx.readProducts_().find(p => p.code === code);
+  env.cache = { remove: k => { delete cache[k]; } };
   env.order = no => ctx.readOrders_().find(o => o.no === no);
   env.sent = () => tg.filter(x => x.method === 'sendMessage').map(x => x.body.text);
   return env;

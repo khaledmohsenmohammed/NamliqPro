@@ -161,7 +161,7 @@ function onOpen() {
     .addItem('1. تجهيز الشيت (أول مرة)', 'setup')
     .addItem('2. ضبط الأرقام السرية', 'setPins')
     .addItem('3. ربط تليجرام', 'connectTelegram')
-    .addItem('4. أرقام صفحة الإدارة (خالد واسراء)', 'setTeamPins')
+    .addItem('4. رقم لكل واحد في صفحة الإدارة (اختياري)', 'setTeamPins')
     .addSeparator()
     .addItem('رسالة تجربة على تليجرام', 'testTelegram')
     .addItem('ابعت الملخص اليومي دلوقتي', 'dailySummary')
@@ -262,7 +262,7 @@ function setPins() {
   ui.alert('اتحفظوا ✅\n\nالخطوة الجاية: "3. ربط تليجرام".');
 }
 
-// صفحة الإدارة: رقم لكل واحد، بيفتح الأوردر والأدمن، والتسجيل بيبقى باسمه
+// صفحة الإدارة بتفتح برقم الأدمن. ولو اتعمل رقم لكل واحد (اختياري)، التسجيل بيبقى باسمه بدل "الأدمن"
 const TEAM = [{ name: 'خالد', key: 'PIN_KHALED' }, { name: 'اسراء', key: 'PIN_ESRAA' }];
 
 function setTeamPins() {
@@ -290,17 +290,16 @@ function saveTeamPin_(key, text) {
 
 function pinTaken_(pin, exceptKey) { return TEAM.some(t => t.key !== exceptKey && props_().getProperty(t.key) === String(pin)); }
 
-// اسم صاحب الرقم، أو فاضي
+// اسم صاحب الرقم (أو "الأدمن")، أو فاضي
 function teamOf_(pin) {
   const p = String(pin == null ? '' : pin);
   const t = p && TEAM.find(x => props_().getProperty(x.key) === p);
-  return t ? t.name : '';
+  return t ? t.name : p && p === String(props_().getProperty('ADMIN_PIN') || '') ? 'الأدمن' : '';
 }
 
 // بيرجع الصفحتين بعد الرقم السري بس، علشان الرابط لوحده ما يفتحش حاجة
 function teamLogin(pin) {
-  if (!TEAM.some(t => props_().getProperty(t.key))) throw new Error('أرقام صفحة الإدارة لسه ما اتضبطتش. من الشيت: قايمة نملية ثم "أرقام صفحة الإدارة"');
-  guardPin_('team', pin, '');
+  checkAdmin_(pin);
   const html = f => HtmlService.createHtmlOutputFromFile(f).getContent();
   return { name: ACTOR, pages: { order: html('Order'), admin: html('Admin') } };
 }
@@ -310,8 +309,8 @@ let ACTOR = '';
 function actor_() { return ACTOR || 'الأدمن'; }
 function staffName_(d) { return ACTOR || clean_(d.staff, 40) || 'غير معروف'; }
 function byOf_(role, d) { return role === 'admin' ? actor_() : staffName_(d); }
-// رقم الإدارة بيفتح الصفحتين: تاب الأوردر بيبعت staff وبيرسم الأوردرات المفتوحة، وتاب الأدمن بيرسم بيانات الأدمن
-function viewFor_(role, d) { return role === 'admin' && !(ACTOR && d && d.staff) ? adminData_() : openOrders_(); }
+// رقم الإدارة بيفتح الصفحتين: تاب الأوردر بيبعت page: 'order' وبيرسم الأوردرات المفتوحة، وتاب الأدمن بيرسم بيانات الأدمن
+function viewFor_(role, d) { return role === 'admin' && !(d && d.page === 'order') ? adminData_() : openOrders_(); }
 
 function connectTelegram() {
   const ui = SpreadsheetApp.getUi();
@@ -1515,13 +1514,14 @@ function checkAdmin_(pin) {
 
 function guardPin_(kind, pin, want) {
   const cache = CacheService.getScriptCache();
-  const key = 'fail_' + kind;
-  const fails = Number(cache.get(key)) || 0;
+  const fails = k => Number(cache.get('fail_' + k)) || 0;
   ACTOR = '';
-  if (fails >= 5) throw new Error('LOCKED');
+  const own = !!want && String(pin || '') === String(want);
+  // رقم الأدمن بيفتح كل الصفحات، فأي محاولة غلط في أي صفحة بتتحسب على قفله، والقفل بيرد نفس الرد على الصح والغلط
+  if (fails(kind) >= 5 || (!own && fails('admin') >= 5)) throw new Error('LOCKED');
   const who = teamOf_(pin);
-  if (!who && (!want || String(pin || '') !== String(want))) {
-    cache.put(key, String(fails + 1), 600);
+  if (!who && !own) {
+    (kind === 'admin' ? ['admin'] : [kind, 'admin']).forEach(k => cache.put('fail_' + k, String(fails(k) + 1), 600));
     throw new Error('BAD_PIN');
   }
   ACTOR = who;
@@ -2585,16 +2585,11 @@ function buildLines_(items, no, all) {
 function pinRole_(pin) {
   const admin = props_().getProperty('ADMIN_PIN'), staff = props_().getProperty('STAFF_PIN');
   const p = String(pin || '');
-  if (teamOf_(p) || (admin && p === String(admin))) { checkAdmin_(pin); return 'admin'; }
-  if (staff && p === String(staff)) { checkStaff_(pin); return 'staff'; }
-  // رقم غلط: بيتحسب على الاتنين علشان محدش يجرب رقم الأدمن من غير قفل
-  let err = null;
-  [['admin', admin], ['staff', staff]].forEach(k => {
-    if (!k[1]) return;
-    try { guardPin_(k[0], pin, k[1]); } catch (e) { err = err && String(err.message).indexOf('LOCKED') > -1 ? err : e; }
-  });
+  if (teamOf_(p)) { checkAdmin_(pin); return 'admin'; }
   if (!admin && !staff) checkStaff_(pin);
-  throw err || new Error('BAD_PIN');
+  // رقم غلط بيتحسب على الأدمن وصفحة الأوردر مع بعض (guardPin_)
+  guardPin_('staff', pin, staff);
+  return 'staff';
 }
 
 // للصفحة وهي بتكتب الخصم: من غير الربح ولا سعر الشرا

@@ -47,7 +47,7 @@ input{width:100%;font:inherit;font-size:16px;padding:10px 12px;border:1px solid 
 
 <form id="login" class="card hide">
   <b>دخول الإدارة</b>
-  <label for="lpin">رقمك السري</label>
+  <label for="lpin">رقم الأدمن السري</label>
   <input id="lpin" type="password" inputmode="numeric" autocomplete="off">
   <div class="out" id="lerr" role="alert"></div>
   <button class="btn" id="lgo">دخول</button>
@@ -71,6 +71,7 @@ function errText(e) {
   const m = String((e && e.message) || e || '');
   if (m.includes('BAD_PIN')) return 'الرقم السري غلط';
   if (m.includes('LOCKED')) return 'محاولات غلط كتير. استنى 10 دقايق وجرب تاني';
+  if (m.includes('NO_PIN')) return 'لسه الرقم السري ما اتضبطش. من الشيت: قايمة نملية ثم ضبط الأرقام السرية';
   return m.replace(/^(Error|Exception):\s*/, '') || 'حصلت مشكلة في الاتصال. جرب تاني';
 }
 function screen(id) {

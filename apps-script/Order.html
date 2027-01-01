@@ -613,7 +613,7 @@ async function sendExtra(fn, d, btn, msg, bad) {
   if (busy) return;
   busy = true; btn.disabled = true;
   try {
-    openList = await call(fn, store.get(K_PIN), Object.assign({ staff: store.get(K_NAME) }, d));
+    openList = await call(fn, store.get(K_PIN), Object.assign({ staff: store.get(K_NAME), page: 'order' }, d));
     renderOpen(); $('omsg').textContent = msg;
   } catch (e) {
     if (/BAD_PIN|LOCKED/.test(rawErr(e))) { store.del(K_PIN); return showLogin(errText(e)); }
@@ -822,7 +822,7 @@ $('esave').onclick = async () => {
   if (!goodPct(pct)) return $('eerr').textContent = 'نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100';
   busy = true; $('esave').disabled = true; $('esave').textContent = 'بيتحفظ…';
   try {
-    openList = await call('editOrder', store.get(K_PIN), { no: E.no, items, discount: pct, staff: store.get(K_NAME) });
+    openList = await call('editOrder', store.get(K_PIN), { no: E.no, items, discount: pct, staff: store.get(K_NAME), page: 'order' });
     const no = E.no;
     $('emodal').classList.remove('show'); E = null;
     renderOpen();

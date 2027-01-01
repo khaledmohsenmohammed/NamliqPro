@@ -79,6 +79,9 @@ const LINE_TYPE = { RAW: 'خامة', EXP: 'مصروف', PACK: 'تغليف' };
 const SH_EXP = 'المصروفات الثابتة', SH_EXPM = 'دفعات المصروفات';
 const EXP_HEADERS = ['الكود', 'الاسم', 'النوع', 'المبلغ الشهري', 'من شهر', 'لحد شهر', 'آخر تحديث'];
 const EXPM_HEADERS = ['رقم الحركة', 'التاريخ', 'الشهر', 'الكود', 'الاسم', 'النوع', 'الحركة', 'المبلغ', 'الطريقة', 'ملاحظة', 'الحالة'];
+// إضافات على أوردر بعد تسجيله (تقطيع، هدية، حاجة مش في المنيو). الشيت بيتعمل لوحده أول إضافة
+const SH_EXTRA = 'إضافات الأوردرات';
+const EXTRA_HEADERS = ['رقم الإضافة', 'التاريخ', 'رقم الأوردر', 'الوصف', 'السعر', 'الطريقة', 'بواسطة', 'الحالة'];
 const EXP_TYPES = ['إيجار', 'كهربا', 'مرتبات', 'أخرى'];
 const EXP_MOVE = { PAY: 'دفعة', BILL: 'فاتورة', VOID: 'اتلغت' };
 // تكلفة الوحدة وقت البيع، ونصيبها من المصروفات الثابتة، في آخر شيت بنود الأوردرات
@@ -308,6 +311,9 @@ function clearData_() {
     const s = sh_(n);
     if (s.getLastRow() > 1) s.getRange(2, 1, s.getLastRow() - 1, s.getLastColumn()).clearContent().clearDataValidations();
   });
+  // أرقام الأوردرات بتبدأ من الأول، فالإضافات القديمة ما ينفعش تفضل
+  const ex = SpreadsheetApp.getActive().getSheetByName(SH_EXTRA);
+  if (ex && ex.getLastRow() > 1) ex.getRange(2, 1, ex.getLastRow() - 1, EXTRA_HEADERS.length).clearContent();
   const o = sh_(SH.ORDERS);
   o.getRange(2, OC.STATUS, o.getMaxRows() - 1, 1).setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(Object.values(STATUS), true).setAllowInvalid(false).build());
@@ -541,6 +547,7 @@ function orderText_(x) {
   if (x.address) msg.push('🏠 ' + x.address);
   msg.push('');
   x.lines.forEach(l => msg.push('• ' + l));
+  (x.extras || []).forEach(e => msg.push('➕ ' + e.desc + ': ' + e.price + ' ج'));
   msg.push('');
   if (x.discount > 0) msg.push('🧾 قيمة الأصناف: ' + x.sub + ' ج', '🏷️ خصم ' + x.pct + '%: −' + x.discount + ' ج');
   msg.push('💰 الإجمالي: ' + x.total + ' ج' + (x.fee ? ' (منها توصيل ' + x.fee + ')' : ''));
@@ -595,7 +602,7 @@ function getOrderForEdit(pin, no) {
   const o = editableRow_(no);
   const all = readProducts_();
   return {
-    no: o.no, area: o.area, fee: o.fee, status: o.status, sub: o.sub, discountPct: o.discountPct, discount: o.discount, paid: o.paid, total: o.total,
+    no: o.no, area: o.area, fee: o.fee, status: o.status, sub: o.sub, discountPct: o.discountPct, discount: o.discount, paid: o.paid, total: o.total, extra: o.extra,
     items: orderLinesOf_(no).map(x => { const p = all.find(q => q.code === x.code); return { code: x.code, name: x.name, unit: p ? p.unit : '', qty: x.qty, price: x.price }; }),
     products: publicProducts_(all)
   };
@@ -661,7 +668,7 @@ function editOrder(pin, d) {
     appendRows_(is, rows.slice(at.length));
     at.slice(rows.length).sort((a, b) => b - a).forEach(r => is.deleteRow(r));
 
-    const total = round2_(q.sub - q.discount + o.fee);
+    const total = round2_(q.sub - q.discount + o.fee + o.extra);
     const s = sh_(SH.ORDERS);
     const itemsText = lines.map(l => l.name + ' × ' + l.qty).join('، ');
     s.getRange(o.row, OC.ITEMS, 1, 2).setValues([[itemsText, q.sub]]);
@@ -676,13 +683,90 @@ function editOrder(pin, d) {
     tgMsg = o.tgMsg;
     if (tgMsg) {
       full = orderText_({ no: o.no, staff: o.by, area: o.area, phone: o.phone, due: o.due, name: o.name, address: o.address,
-        lines: lines.map(l => l.name + ' × ' + l.qty), sub: q.sub, pct: q.pct, discount: q.discount, fee: o.fee, total,
+        lines: lines.map(l => l.name + ' × ' + l.qty), extras: o.extras, sub: q.sub, pct: q.pct, discount: q.discount, fee: o.fee, total,
         payMethod: o.payMethod, paid: o.paid, payRef: '', notes: o.notes }) + '\n\n✏️ اتعدّل ' + fmtDue_(new Date()) + ' · ' + by;
     }
   });
   if (tgMsg) editTelegram_(tgMsg, full);
   sendTelegramMsg_(text, tgMsg);
   if (lows.length) sendTelegram_(lowText_(lows));
+  return role === 'admin' ? adminData_() : openOrders_();
+}
+
+/* ========================= إضافة على الأوردر ========================= */
+
+// {رقم الأوردر: [{id, desc, price, method, row}]} من غير الملغية
+function readExtras_() {
+  const s = SpreadsheetApp.getActive().getSheetByName(SH_EXTRA), n = s ? s.getLastRow() - 1 : 0, out = {};
+  if (n < 1) return out;
+  s.getRange(2, 1, n, EXTRA_HEADERS.length).getValues().forEach((r, i) => {
+    const no = Number(r[2]);
+    if (!no || String(r[7]).trim()) return;
+    (out[no] = out[no] || []).push({ id: String(r[0]), desc: String(r[3]), price: Number(r[4]) || 0, method: String(r[5]), row: i + 2 });
+  });
+  return out;
+}
+
+// الأوردر اللي ينفع يتضاف عليه أو يتلغي منه: مش ملغي، واللي اتسلم للأدمن بس
+function extraOrder_(no, role) {
+  const r = findOrderRow_(no), o = readOrders_().find(x => x.row === r);
+  if (o.status === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى');
+  if (o.status === STATUS.DONE && role !== 'admin') throw new Error('الأوردر ده اتسلم خلاص. الأدمن بس يقدر يعدّل إضافاته');
+  return o;
+}
+
+// الإجمالي والباقي وحالة الدفع بعد إضافة أو إلغاء
+function setOrderTotal_(o, total) {
+  const s = sh_(SH.ORDERS);
+  s.getRange(o.row, OC.TOTAL).setValue(total);
+  s.getRange(o.row, OC.BALANCE, 1, 2).setValues([[round2_(total - o.paid), payStatus_(o.paid, total)]]);
+}
+
+// d: {no, desc, price, method, staff}. method فاضي = تتحصّل مع الأوردر، غير كده = اتدفعت دلوقتي
+function addExtra(pin, d) {
+  const role = pinRole_(pin);
+  d = d || {};
+  const by = role === 'admin' ? 'الأدمن' : (clean_(d.staff, 40) || 'غير معروف');
+  const desc = clean_(d.desc, 100), price = round2_(Number(d.price)), method = String(d.method || '');
+  if (!desc) throw new Error('اكتب وصف الإضافة');
+  if (d.price === '' || d.price == null || !isFinite(price) || price < 0 || price > 100000) throw new Error('اكتب سعر الإضافة صح');
+  if (method && PAY_METHODS.indexOf(method) < 0) throw new Error('اختار طريقة الدفع');
+  let text, tgMsg;
+  withLock_(() => {
+    const o = extraOrder_(d.no, role), total = round2_(o.total + price), paidNow = method && price > 0;
+    appendRows_(ensureSheet_(SH_EXTRA, EXTRA_HEADERS), [['A' + String(nextNumber_('EXTRA_NO', 0)).padStart(4, '0'), new Date(), o.no, safe_(desc), price, paidNow ? method : '', safe_(by), '']]);
+    setOrderTotal_(o, total);
+    let paid = o.paid;
+    if (paidNow) {
+      recordPayment_(o.row, sh_(SH.ORDERS).getRange(o.row, 1, 1, OC.PAY_STATUS).getValues()[0], price, method, '', by, 'إضافة');
+      paid = round2_(paid + price);
+    }
+    logChange_(o.no, by, 'إضافة', desc + ': ' + price + ' ج' + (paidNow ? ' (اتدفعت ' + method + ')' : ''), o.total, total);
+    text = '➕ إضافة على أوردر #' + o.no + ' · ' + o.area + '\n✍️ سجّلها: ' + by + '\n\n• ' + desc + ': ' + price + ' ج' + (paidNow ? ' (اتدفعت ' + method + ')' : '') +
+      '\n\n💰 الإجمالي كان ' + o.total + ' ج، وبقى ' + total + ' ج\n' + balanceLine_(paid, total);
+    tgMsg = o.tgMsg;
+  });
+  sendTelegramMsg_(text, tgMsg);
+  return role === 'admin' ? adminData_() : openOrders_();
+}
+
+// d: {no, id, staff}. لو الإضافة كانت مدفوعة، الزيادة بتظهر "لازم يترجع للعميلة"
+function cancelExtra(pin, d) {
+  const role = pinRole_(pin);
+  d = d || {};
+  const by = role === 'admin' ? 'الأدمن' : (clean_(d.staff, 40) || 'غير معروف');
+  let text, tgMsg;
+  withLock_(() => {
+    const o = extraOrder_(d.no, role), x = o.extras.find(e => e.id === String(d.id));
+    if (!x) throw new Error('الإضافة مش موجودة');
+    const total = round2_(o.total - x.price);
+    sh_(SH_EXTRA).getRange(x.row, 8).setValue(EXP_MOVE.VOID + ' ' + fmtDue_(new Date()) + ' · ' + by);
+    setOrderTotal_(o, total);
+    logChange_(o.no, by, 'إلغاء إضافة', x.desc + ': ' + x.price + ' ج', o.total, total);
+    text = '➖ إضافة اتلغت من أوردر #' + o.no + ' · ' + o.area + '\n✍️ لغاها: ' + by + '\n\n• ' + x.desc + ': ' + x.price + ' ج\n\n💰 الإجمالي كان ' + o.total + ' ج، وبقى ' + total + ' ج\n' + balanceLine_(o.paid, total);
+    tgMsg = o.tgMsg;
+  });
+  sendTelegramMsg_(text, tgMsg);
   return role === 'admin' ? adminData_() : openOrders_();
 }
 
@@ -729,6 +813,7 @@ function readOrders_() {
   const s = sh_(SH.ORDERS);
   const n = s.getLastRow() - 1;
   if (n < 1) return [];
+  const ex = readExtras_();
   return s.getRange(2, 1, n, Math.min(OC.TG_MSG, s.getMaxColumns())).getValues().map((r, i) => ({
     row: i + 2,
     no: Number(r[OC.NO - 1]),
@@ -756,7 +841,9 @@ function readOrders_() {
     fee: Number(r[OC.FEE - 1]) || 0,
     discountPct: Number(r[OC.DISC_PCT - 1]) || 0,
     discount: Number(r[OC.DISC - 1]) || 0,
-    tgMsg: Number(r[OC.TG_MSG - 1]) || 0
+    tgMsg: Number(r[OC.TG_MSG - 1]) || 0,
+    extras: ex[Number(r[OC.NO - 1])] || [],
+    extra: round2_((ex[Number(r[OC.NO - 1])] || []).reduce((t, x) => t + x.price, 0))
   })).filter(o => o.no);
 }
 
@@ -774,7 +861,7 @@ function orderView_(o) {
     postpones: o.postpones,
     payMethod: o.payMethod, paid: o.paid, balance: o.balance, payStatus: o.payStatus,
     cancelReason: o.cancelReason, refunded: o.refunded,
-    sub: o.sub, fee: o.fee, discountPct: o.discountPct, discount: o.discount,
+    sub: o.sub, fee: o.fee, discountPct: o.discountPct, discount: o.discount, extras: o.extras, extra: o.extra,
     late: !!target && Date.now() > target && o.status !== STATUS.DONE && o.status !== STATUS.CANCEL
   };
 }
@@ -2078,11 +2165,11 @@ function expensesView_(month) {
 function monthResult_(month, items) {
   const costing = readCosting_(), prods = {}, done = {}, got = {}, noCost = {};
   readProducts_().forEach(p => { prods[p.code] = { cost: p.cost, fixed: fixedOf_(costing[p.code]) }; });
-  const r = { orders: 0, openOrders: 0, units: 0, sales: 0, itemsProfit: 0, uncosted: 0, waste: 0 };
+  const r = { orders: 0, openOrders: 0, units: 0, sales: 0, itemsProfit: 0, uncosted: 0, waste: 0, extras: 0 };
   readOrders_().forEach(o => {
     if (dayKey_(o.date).slice(0, 7) !== month || o.status === STATUS.CANCEL) return;
     if (o.status !== STATUS.DONE) { r.openOrders++; return; }
-    r.orders++;
+    r.orders++; r.extras += o.extra;
     done[o.no] = o.sub > 0 ? 1 - o.discount / o.sub : 1;
   });
   readItems_().forEach(x => {
@@ -2108,7 +2195,7 @@ function monthResult_(month, items) {
     const left = round2_(actual - collected);
     return { type, collected, actual, left: !mine.length || missing ? Math.max(0, left) : left, missing };
   }).filter(x => x.collected || x.actual || x.missing);
-  ['units', 'sales', 'itemsProfit', 'uncosted', 'waste'].forEach(k => { r[k] = round2_(r[k]); });
+  ['units', 'sales', 'itemsProfit', 'uncosted', 'waste', 'extras'].forEach(k => { r[k] = round2_(r[k]); });
   r.uncovered = round2_(r.types.reduce((t, x) => t + x.left, 0));
   r.net = round2_(r.itemsProfit - r.waste - r.uncovered);
   r.uncostedNames = Object.keys(noCost);

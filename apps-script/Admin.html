@@ -328,6 +328,27 @@ function refundBox(b) {
     if (ok) V.ord();
   };
 }
+// إضافة اختيارية على أوردر: وصف وسعر وطريقة دفع
+function extraBox(b) {
+  const card = b.closest('.ord'), no = Number(b.dataset.ex);
+  const prev = card.querySelector('.exb'); if (prev) { prev.remove(); return; }
+  const box = document.createElement('div');
+  box.className = 'ibox exb';
+  box.innerHTML = '<label style="margin-top:0">وصف الإضافة</label><input class="xd" maxlength="100" placeholder="مثلًا: تقطيع مكعبات">' +
+    '<div class="two"><div><label>السعر</label><input class="xp" type="number" inputmode="decimal" min="0" step="any"></div>' +
+    '<div><label>الدفع</label><select class="xm"><option value="">مع الأوردر</option><option value="كاش">اتدفعت كاش</option><option value="InstaPay">اتدفعت InstaPay</option><option value="فودافون كاش">اتدفعت فودافون كاش</option></select></div></div>' +
+    '<div class="two" style="margin-top:10px"><div><button class="btn pri sm xs" style="width:100%">ضيف</button></div><div><button class="btn sec sm xc" style="width:100%">إلغاء</button></div></div>';
+  card.appendChild(box);
+  const q = c => box.querySelector(c);
+  q('.xd').focus();
+  q('.xc').onclick = () => box.remove();
+  q('.xs').onclick = async () => {
+    const desc = q('.xd').value.trim(), price = q('.xp').value;
+    if (!desc) return toast('اكتب وصف الإضافة', false);
+    if (price === '' || !(Number(price) >= 0)) return toast('اكتب السعر (صفر لو هدية)', false);
+    if (await run('addExtra', [{ no, desc, price: Number(price), method: q('.xm').value }], 'الإضافة اتسجلت على أوردر #' + no)) V.ord();
+  };
+}
 function cancelBox(sel, old) {
   const card = sel.closest('.ord'), no = sel.dataset.no;
   const prev = card.querySelector('.cx'); if (prev) prev.remove();
@@ -405,7 +426,7 @@ const eItems = () => Object.keys(E.qty).filter(c => E.qty[c] > 0).map(c => ({ co
 function eTotals() {
   const items = eItems(), pct = pctOf($('edisc'));
   const sub = items.reduce((t, x) => t + x.qty * ePrice(x.code), 0);
-  const d = goodPct(pct) ? Math.round(sub * pct / 100) : 0, tot = sub - d + E.d.fee;
+  const d = goodPct(pct) ? Math.round(sub * pct / 100) : 0, tot = sub - d + E.d.fee + (E.d.extra || 0);
   $('etot').innerHTML = (d ? '<div class="dline">قبل الخصم ' + sub + ' · خصم ' + pct + '% (−' + d + ')</div>' : '') + 'كان <b>' + E.d.total + ' ج</b> · بقى <b>' + tot + ' ج</b>' +
     (E.d.paid > tot ? ' · <b style="color:var(--red)">💸 لازم يترجع ' + (E.d.paid - tot) + ' ج</b>' : '');
   clearTimeout(edT);
@@ -625,6 +646,7 @@ function expResult() {
     (r.units > 0 && sum('actual') > 0 ? '<div class="sub" style="margin-top:6px">اتباع ' + egp(r.units) + ' قطعة' + (now ? ' لحد دلوقتي' : '') + '، يعني كل قطعة عليها ' + egp(r2(sum('actual') / r.units)) + ' ج مصروفات. اللي اتجمع ' + egp(r2(sum('collected') / r.units)) + ' ج في المتوسط.</div>' : '') +
     '<p class="title" style="margin-top:16px">📊 نتيجة ' + esc(mName(XM)) + '</p>' +
     row('مبيعات اتسلمت (' + egp(r.orders) + ' أوردر)', egp(r.sales)) +
+    (r.extras ? row('إضافات على الأوردرات (بره المكسب، ملهاش تكلفة)', egp(r.extras)) : '') +
     row('مكسب الأصناف بعد تكلفتها', egp(r.itemsProfit)) +
     row('− هالك', egp(r.waste)) +
     row(r.uncovered < 0 ? '+ زيادة اتجمعت عن المصروفات' : '− مصروفات الأصناف ما غطتهاش', egp(Math.abs(r.uncovered))) +
@@ -737,6 +759,7 @@ const V = {
         '<div class="row" style="border:none;padding:0"><b>#' + o.no + ' · ' + esc(o.area) + (o.edited ? ' <span class="pill ed">✏️ اتعدّل</span>' : '') + '</b><span class="sub">' + esc(o.time) + '</span></div>' +
         '<div class="sub">⏰ ' + esc(o.dueText) + (o.late ? ' <b style="color:var(--red)">متأخر</b>' : '') + (o.deliveredText ? ' · ✅ اتسلم ' + esc(o.deliveredText) : '') + '</div>' +
         '<div style="font-size:14px;margin:4px 0">' + esc(o.items) + '</div>' +
+        (o.extras || []).map(x => '<div style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><span>➕ ' + esc(x.desc) + ' · ' + x.price + ' ج' + (x.method ? ' <span class="sub">(اتدفعت <bdi>' + esc(x.method) + '</bdi>)</span>' : '') + '</span>' + (c ? '' : '<button class="x" aria-label="إلغاء الإضافة" data-xx="' + esc(x.id) + '" data-xo="' + o.no + '" data-xq="' + esc(x.desc + ' (' + x.price + ' ج)') + '">✖</button>') + '</div>').join('') +
         (o.postpones ? '<div class="sub" style="white-space:pre-line">⏳ ' + esc(o.postpones) + '</div>' : '') +
         (o.discount ? '<div class="dline">قبل الخصم ' + o.sub + ' · خصم ' + o.discountPct + '% (−' + o.discount + ')' + (o.profit != null ? ' · ربح ' + o.profit + ' ج' : '') + '</div>' : '') +
         (c ? '<div class="sub">' + (o.paid > 0 && o.refunded ? '<b style="color:var(--okfg)">✅ كانت دافعة ' + o.paid + ' ج، والفلوس اترجعت (' + esc(o.refunded) + ')</b>' : o.paid > 0 ? '<b style="color:var(--red)">💸 كانت دافعة ' + o.paid + ' ج' + (o.payMethod ? ' (' + esc(o.payMethod) + ')' : '') + '، لازم يترجعولها</b>' : 'مكانش مدفوع حاجة') + '</div>' : '<div class="sub">' + (o.balance > 0 ? '💵 باقي <b style="color:var(--red)">' + o.balance + ' ج</b>' + (o.paid > 0 ? ' · مدفوع ' + o.paid + ' (' + esc(o.payMethod) + ')' : ' · ' + esc(o.payMethod)) : o.balance < 0 ? '<b style="color:var(--red)">💸 لازم يترجع للعميلة ' + (-o.balance) + ' ج</b> · مدفوع ' + o.paid + ' (' + esc(o.payMethod) + ')' : '💳 مدفوع كامل (' + esc(o.payMethod) + ')') + '</div>') +
@@ -752,11 +775,17 @@ const V = {
           '<select data-no="' + o.no + '" style="width:auto;padding:6px 8px;font-size:14px">' +
           D.statuses.map(s => '<option' + (s === o.status ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select>') +
         '</div><div class="row" style="border:none;padding:4px 0 0"><span class="sub">سجله: ' + esc(o.by) + '</span><span style="display:flex;gap:6px">' +
+        (!c ? '<button class="btn sec sm" data-ex="' + o.no + '">➕ إضافة</button>' : '') +
         (!c && o.status !== 'اتسلم' ? '<button class="btn sec sm" data-ed="' + o.no + '">✏️ عدّل</button>' : '') +
         '<button class="btn sec sm" data-hi="' + o.no + '">📜 السجل</button></span></div></div>';
     }).join('');
     bindTabs();
     P().querySelectorAll('[data-rf]').forEach(b => b.onclick = () => refundBox(b));
+    P().querySelectorAll('[data-ex]').forEach(b => b.onclick = () => extraBox(b));
+    P().querySelectorAll('[data-xx]').forEach(b => b.onclick = async () => {
+      if (!confirm('تلغي الإضافة: ' + b.dataset.xq + '؟')) return;
+      if (await run('cancelExtra', [{ no: Number(b.dataset.xo), id: b.dataset.xx }], 'الإضافة اتلغت من أوردر #' + b.dataset.xo)) V.ord();
+    });
     P().querySelectorAll('[data-ed]').forEach(b => b.onclick = () => openEdit(Number(b.dataset.ed)));
     P().querySelectorAll('[data-gb]').forEach(b => b.onclick = async () => {
       const no = Number(b.dataset.gb), m = P().querySelector('[data-bm="' + no + '"]').value;

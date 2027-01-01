@@ -495,6 +495,7 @@ function renderOpen() {
       '<div class="orow"><b>#' + o.no + ' · ' + esc(o.area) + '</b><span class="pill">' + esc(o.status) + '</span></div>' +
       '<div class="orow"><span>⏰ ' + esc(o.dueText) + '</span>' + (o.late ? '<span class="out">متأخر</span>' : '') + '</div>' +
       '<div>' + esc(o.items) + '</div>' +
+      (o.extras || []).map(x => '<div class="orow" style="font-size:14px"><span>➕ ' + esc(x.desc) + ' · ' + x.price + ' ج' + (x.method ? ' <span class="sub">(اتدفعت <bdi>' + esc(x.method) + '</bdi>)</span>' : '') + '</span><button class="btn sec" style="padding:4px 10px;font-size:13px" data-a="unextra" data-n="' + o.no + '" data-x="' + esc(x.id) + '">✖ إلغاء</button></div>').join('') +
       (o.name || o.address ? '<div class="sub">' + esc([o.name, o.address].filter(Boolean).join(' · ')) + '</div>' : '') +
       (o.notes ? '<div class="sub">📝 ' + esc(o.notes) + '</div>' : '') +
       (o.discount ? '<div class="dline">' + discLabel(o.sub, o.discountPct, o.discount) + '</div>' : '') +
@@ -504,8 +505,48 @@ function renderOpen() {
       (o.status !== 'خرج' ? '<button class="btn sec" data-a="out" data-n="' + o.no + '">🛵 خرج</button>' : '') +
       '<button class="btn ok2" data-a="delivered" data-n="' + o.no + '">✅ اتسلم</button>' +
       '<button class="btn sec" data-a="postpone" data-n="' + o.no + '">⏰ أجّل</button>' +
-      '</div><button class="btn sec full" style="margin-top:6px;padding:9px" data-a="edit" data-n="' + o.no + '">✏️ عدّل الأصناف أو الخصم</button></div>';
+      '</div><div style="display:flex;gap:6px;margin-top:6px"><button class="btn sec" style="flex:2;padding:9px;font-size:14px" data-a="edit" data-n="' + o.no + '">✏️ عدّل الأصناف أو الخصم</button>' +
+      '<button class="btn sec" style="flex:1;padding:9px;font-size:14px" data-a="extra" data-n="' + o.no + '">➕ إضافة</button></div><div class="xbox"></div></div>';
   }).join('') : '<div class="card" style="text-align:center">مفيش أوردرات مفتوحة 👌</div>';
+}
+
+/* ---------- إضافة على أوردر (اختياري) ---------- */
+function extraBox(b) {
+  const no = Number(b.dataset.n), box = b.closest('.ocard').querySelector('.xbox');
+  if (box.innerHTML) { box.innerHTML = ''; return; }
+  document.querySelectorAll('.xbox').forEach(x => { x.innerHTML = ''; });
+  box.innerHTML = '<div style="margin-top:10px;padding-top:4px;border-top:1px dashed var(--line)">' +
+    '<label>وصف الإضافة</label><input class="xd" maxlength="100" placeholder="مثلًا: تقطيع مكعبات">' +
+    '<div style="display:flex;gap:8px"><div style="flex:1;min-width:0"><label>السعر</label><input class="xp" type="number" inputmode="decimal" min="0" step="any"></div>' +
+    '<div style="flex:1;min-width:0"><label>الدفع</label><select class="xm"><option value="">مع الأوردر</option><option value="كاش">اتدفعت كاش</option><option value="InstaPay">اتدفعت InstaPay</option><option value="فودافون كاش">اتدفعت فودافون كاش</option></select></div></div>' +
+    '<div class="out xe" style="margin-top:6px"></div>' +
+    '<div style="display:flex;gap:8px;margin-top:8px"><button class="btn pri xs" style="flex:1;padding:10px">ضيف</button><button class="btn sec xc" style="flex:1;padding:10px">إلغاء</button></div></div>';
+  const q = c => box.querySelector(c);
+  q('.xd').focus();
+  q('.xc').onclick = () => { box.innerHTML = ''; };
+  q('.xs').onclick = () => {
+    const desc = q('.xd').value.trim(), price = q('.xp').value;
+    if (!desc) return q('.xe').textContent = 'اكتبي وصف الإضافة';
+    if (price === '' || !(Number(price) >= 0)) return q('.xe').textContent = 'اكتبي السعر (صفر لو هدية)';
+    sendExtra('addExtra', { no, desc, price: Number(price), method: q('.xm').value }, q('.xs'), 'الإضافة اتسجلت على أوردر #' + no + ' ➕', m => { q('.xe').textContent = m; });
+  };
+}
+async function sendExtra(fn, d, btn, msg, bad) {
+  if (busy) return;
+  busy = true; btn.disabled = true;
+  try {
+    openList = await call(fn, store.get(K_PIN), Object.assign({ staff: store.get(K_NAME) }, d));
+    renderOpen(); $('omsg').textContent = msg;
+  } catch (e) {
+    if (/BAD_PIN|LOCKED/.test(rawErr(e))) { store.del(K_PIN); return showLogin(errText(e)); }
+    bad(errText(e));
+  } finally { busy = false; btn.disabled = false; }
+}
+async function dropExtra(b) {
+  const no = Number(b.dataset.n), x = ((openList.find(o => o.no === no) || {}).extras || []).find(e => e.id === b.dataset.x);
+  if (!x) return;
+  if (!await modal('إلغاء الإضافة', 'تلغي "' + esc(x.desc) + '" (' + x.price + ' ج) من أوردر #' + no + '؟' + (x.method ? '<br><span class="out">العميلة دافعاها، فهيظهر إن الفلوس لازم ترجعلها.</span>' : ''), [{ t: 'أيوه، الغيها', v: true, cls: 'pri' }, { t: 'رجوع', v: false }])) return;
+  sendExtra('cancelExtra', { no, id: x.id }, b, 'الإضافة اتلغت من أوردر #' + no, m => modal('ماتلغتش', esc(m)));
 }
 
 $('tabNew').onclick = () => show('main');
@@ -566,6 +607,8 @@ $('olist').addEventListener('click', async e => {
   if (!b || busy) return;
   const no = Number(b.dataset.n), a = b.dataset.a;
   if (a === 'edit') return openEdit(no);
+  if (a === 'extra') return extraBox(b);
+  if (a === 'unextra') return dropExtra(b);
   const d = { no, action: a, staff: store.get(K_NAME) };
   if (a === 'delivered') {
     const od = openList.find(x => x.no === no) || { balance: 0 };
@@ -655,7 +698,7 @@ function eItems() { return Object.keys(E.qty).filter(c => E.qty[c] > 0).map(c =>
 function eTotals() {
   const items = eItems(), pct = pctOf($('edisc'));
   const sub = items.reduce((t, x) => t + x.qty * ePrice(x.code), 0);
-  const d = goodPct(pct) ? Math.round(sub * pct / 100) : 0, tot = sub - d + E.d.fee;
+  const d = goodPct(pct) ? Math.round(sub * pct / 100) : 0, tot = sub - d + E.d.fee + (E.d.extra || 0);
   const back = E.d.paid > tot ? ' · <span class="out">💸 لازم يترجع ' + (E.d.paid - tot) + ' ج</span>' : '';
   $('etot').innerHTML = (d ? '<div class="dline">' + discLabel(sub, pct, d) + '</div>' : '') + 'كان <b>' + E.d.total + ' ج</b> · بقى <b>' + tot + ' ج</b>' + back;
   clearTimeout(edT);

@@ -119,7 +119,7 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
       <select id="dmode"><option value="now">في أقرب وقت</option><option value="later">ميعاد محدد (حجز)</option></select>
       <input id="due" type="datetime-local" class="hide" style="margin-top:8px">
       <label for="disc">خصم % (اختياري)</label>
-      <input id="disc" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="0">
+      <input id="disc" type="text" inputmode="decimal" autocomplete="off" maxlength="8" placeholder="0">
       <div class="sub" id="dmsg"></div>
       <label for="ptype">الدفع *</label>
       <select id="ptype"><option value="cod">كاش عند الاستلام</option><option value="full">اتدفع كامل</option><option value="deposit">عربون</option></select>
@@ -185,7 +185,7 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
     <input id="esearch" placeholder="ضيف صنف: دوّر بالاسم" autocomplete="off">
     <div id="elist"></div>
     <label for="edisc">خصم %</label>
-    <input id="edisc" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="0">
+    <input id="edisc" type="text" inputmode="decimal" autocomplete="off" maxlength="8" placeholder="0">
     <div class="sub" id="edmsg"></div>
     <div class="etot" id="etot"></div>
     <div class="err" id="eerr"></div>
@@ -331,8 +331,9 @@ $('phone').addEventListener('input', () => $('phone').classList.remove('bad'));
 
 function fee() { const a = areas.find(x => x.name === $('area').value); return a ? a.fee : 0; }
 
-function pctOf(el) { const v = el.value.trim(); return v === '' ? 0 : Number(v); }
-function goodPct(n) { return Number.isInteger(n) && n >= 0 && n <= 100; }
+// بيفهم 7.5 و 7,5 و ٧٫٥
+function pctOf(el) { const v = el.value.replace(/[٠-٩]/g, x => '٠١٢٣٤٥٦٧٨٩'.indexOf(x)).replace(/[٫,،]/g, '.').replace(/[%٪\s]/g, ''); return v === '' ? 0 : Number(v); }
+function goodPct(n) { return n >= 0 && n <= 100 && Math.abs(n * 100 - Math.round(n * 100)) < 1e-6; }
 function discLabel(sub, pct, d) { return 'قبل الخصم ' + sub + ' · خصم ' + pct + '% (−' + d + ')'; }
 
 // الخصم: السيرفر بيقول أقصى خصم مسموح من غير ما يبين الربح
@@ -346,7 +347,7 @@ function scheduleDisc() {
     if (key === discKey) return;
     discKey = key;
     if (!items.length) { discQ = null; $('dmsg').textContent = ''; return; }
-    if (!goodPct(pct)) { $('dmsg').innerHTML = '<span class="out">نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100</span>'; return; }
+    if (!goodPct(pct)) { $('dmsg').innerHTML = '<span class="out">نسبة الخصم لازم تكون من 0 لـ 100، وممكن بكسر زي 7.5 (رقمين بالكتير بعد العلامة)</span>'; return; }
     try {
       const r = await call('checkDiscount', store.get(K_PIN), items, pct);
       if (key !== discKey) return;
@@ -408,7 +409,7 @@ async function submit() {
     if (!(due > Date.now())) return fail('الميعاد لازم يكون بعد دلوقتي', 'due');
   }
   const discount = pctOf($('disc'));
-  if (!goodPct(discount)) return fail('نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100', 'disc');
+  if (!goodPct(discount)) return fail('نسبة الخصم لازم تكون من 0 لـ 100، وممكن بكسر زي 7.5 (رقمين بالكتير بعد العلامة)', 'disc');
   if (discount && discQ && discQ.key === JSON.stringify(cartItems()) + '|' + discount && !discQ.ok) return fail(discQ.error, 'disc');
   const pay = { type: $('ptype').value, method: $('pmethod').value, amount: Number($('pamt').value) || 0, ref: $('pref').value };
   if (pay.type === 'deposit') {
@@ -796,7 +797,7 @@ function eTotals() {
     if (key === eKey || !E) return;
     eKey = key;
     if (!items.length) { $('edmsg').textContent = ''; return; }
-    if (!goodPct(pct)) { $('edmsg').innerHTML = '<span class="out">نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100</span>'; return; }
+    if (!goodPct(pct)) { $('edmsg').innerHTML = '<span class="out">نسبة الخصم لازم تكون من 0 لـ 100، وممكن بكسر زي 7.5 (رقمين بالكتير بعد العلامة)</span>'; return; }
     try {
       const r = await call('checkDiscount', store.get(K_PIN), items, pct, E.no);
       if (key !== eKey) return;
@@ -819,7 +820,7 @@ $('esave').onclick = async () => {
   if (busy || !E) return;
   const items = eItems(), pct = pctOf($('edisc'));
   if (!items.length) return $('eerr').textContent = 'لازم صنف واحد على الأقل. لو العميلة مش عايزة حاجة، الأدمن يلغي الأوردر';
-  if (!goodPct(pct)) return $('eerr').textContent = 'نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100';
+  if (!goodPct(pct)) return $('eerr').textContent = 'نسبة الخصم لازم تكون من 0 لـ 100، وممكن بكسر زي 7.5 (رقمين بالكتير بعد العلامة)';
   busy = true; $('esave').disabled = true; $('esave').textContent = 'بيتحفظ…';
   try {
     openList = await call('editOrder', store.get(K_PIN), { no: E.no, items, discount: pct, staff: store.get(K_NAME), page: 'order' });

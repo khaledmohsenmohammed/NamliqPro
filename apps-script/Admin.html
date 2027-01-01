@@ -140,7 +140,7 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
     <input id="esearch" placeholder="ضيف صنف: دوّر بالاسم" autocomplete="off">
     <div id="elist"></div>
     <label for="edisc">خصم %</label>
-    <input id="edisc" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="0">
+    <input id="edisc" type="text" inputmode="decimal" autocomplete="off" maxlength="8" placeholder="0">
     <div class="sub" id="edmsg"></div>
     <div class="etot" id="etot"></div>
     <div class="hint h-bad hide" id="eerr"></div>
@@ -470,8 +470,9 @@ async function histBox(b) {
 
 /* ---------- تعديل أوردر ---------- */
 let E = null, edT, eKey = '';
-const pctOf = el => { const v = el.value.trim(); return v === '' ? 0 : Number(v); };
-const goodPct = n => Number.isInteger(n) && n >= 0 && n <= 100;
+// بيفهم 7.5 و 7,5 و ٧٫٥
+const pctOf = el => { const v = el.value.replace(/[٠-٩]/g, x => '٠١٢٣٤٥٦٧٨٩'.indexOf(x)).replace(/[٫,،]/g, '.').replace(/[%٪\s]/g, ''); return v === '' ? 0 : Number(v); };
+const goodPct = n => n >= 0 && n <= 100 && Math.abs(n * 100 - Math.round(n * 100)) < 1e-6;
 async function openEdit(no) {
   if (busy) return;
   busy = true;
@@ -516,7 +517,7 @@ function eTotals() {
     if (!E || key === eKey) return;
     eKey = key;
     if (!items.length) { $('edmsg').textContent = ''; return; }
-    if (!goodPct(pct)) { $('edmsg').innerHTML = '<span style="color:var(--red)">نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100</span>'; return; }
+    if (!goodPct(pct)) { $('edmsg').innerHTML = '<span style="color:var(--red)">نسبة الخصم لازم تكون من 0 لـ 100، وممكن بكسر زي 7.5 (رقمين بالكتير بعد العلامة)</span>'; return; }
     try {
       const r = await call('checkDiscount', pin(), items, pct, E.no);
       if (key !== eKey) return;
@@ -540,7 +541,7 @@ $('esave').onclick = async () => {
   const items = eItems(), pct = pctOf($('edisc'));
   const bad = m => { $('eerr').textContent = m; $('eerr').classList.remove('hide'); };
   if (!items.length) return bad('لازم صنف واحد على الأقل. لو العميلة مش عايزة حاجة الغي الأوردر');
-  if (!goodPct(pct)) return bad('نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100');
+  if (!goodPct(pct)) return bad('نسبة الخصم لازم تكون من 0 لـ 100، وممكن بكسر زي 7.5 (رقمين بالكتير بعد العلامة)');
   busy = true; $('esave').disabled = true;
   try {
     D = await call('editOrder', pin(), { no: E.no, items, discount: pct });

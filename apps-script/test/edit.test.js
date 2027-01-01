@@ -34,7 +34,7 @@ test('new order without discount keeps the old message shape', () => {
 
 test('new order with a discount over the profit floor is refused and nothing is recorded', () => {
   const env = seed(load());
-  assert.throws(() => newOrder(env, [{ code: 'P001', qty: 3, price: 100 }], { discount: 25 }), /أقصى خصم مسموح للأوردر ده 22%/);
+  assert.throws(() => newOrder(env, [{ code: 'P001', qty: 3, price: 100 }], { discount: 25 }), /أقصى خصم مسموح للأوردر ده 22.1%/);
   assert.strictEqual(env.product('P001').qty, 10);
   assert.strictEqual(env.g.readOrders_().length, 0);
 });

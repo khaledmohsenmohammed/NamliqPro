@@ -2528,12 +2528,12 @@ function discountQuote_(lines, pct) {
   const discOf = p => Math.round(sub * p / 100);
   const fits = p => { const d = discOf(p), net = sub - d; return net > 0 && (gross - d) / net >= MIN_PROFIT_PCT / 100 - 1e-9; };
   let maxPct = 0;
-  if (!missing.length) for (let p = 100; p > 0; p--) if (fits(p)) { maxPct = p; break; }
+  if (!missing.length) for (let i = 1000; i > 0; i--) if (fits(i / 10)) { maxPct = i / 10; break; }
   const q = { sub, pct: 0, discount: 0, profit: gross, marginPct: sub ? round2_(gross / sub * 100) : 0, maxPct, missing, ok: true, error: '' };
   const n = pct === '' || pct == null ? 0 : Number(pct);
-  if (!Number.isInteger(n) || n < 0 || n > 100) return Object.assign(q, { ok: false, error: 'نسبة الخصم لازم تكون رقم صحيح من 0 لـ 100' });
+  if (!(n >= 0 && n <= 100) || Math.abs(n * 100 - Math.round(n * 100)) > 1e-6) return Object.assign(q, { ok: false, error: 'نسبة الخصم لازم تكون من 0 لـ 100، وممكن بكسر زي 7.5 (رقمين بالكتير بعد العلامة)' });
   if (!n) return q;
-  q.pct = n;
+  q.pct = round2_(n);
   if (missing.length) return Object.assign(q, { ok: false, error: 'سجّل سعر الشرا للأصناف دي الأول: ' + missing.join('، ') });
   if (!fits(n)) return Object.assign(q, { ok: false, error: 'أقصى خصم مسموح للأوردر ده ' + maxPct + '%' });
   q.discount = discOf(n);

@@ -406,8 +406,7 @@ function submitOrder(o) {
   const staff = staffName_(o);
   const phone = String(o.phone || '').replace(/\D/g, '');
   if (phone.length < 7 || phone.length > 11) throw new Error('رقم التليفون لازم يكون من 7 لـ 11 رقم (موبايل أو أرضي)');
-  const area = readAreas_().find(a => a.name === o.area);
-  if (!area) throw new Error('اختار المنطقة');
+  const area = pickArea_(o.area);
   let due = '';
   if (o.due) {
     due = new Date(Number(o.due));
@@ -480,7 +479,7 @@ function submitOrder(o) {
     });
     total = sub - disc + area.fee;
 
-    sh_(SH.ORDERS).appendRow([no, orderedAt, safe_(clean_(o.name, 60)), phone, area.name, safe_(clean_(o.address, 200)),
+    sh_(SH.ORDERS).appendRow([no, orderedAt, safe_(clean_(o.name, 60)), phone, safe_(area.name), safe_(clean_(o.address, 200)),
       lines.join('، '), sub, area.fee, total, STATUS.NEW, safe_(clean_(o.notes, 200)), safe_(staff), due, '', '', '', payMethod, paid, round2_(total - paid), payStatus_(paid, total), '', '', pct || '', disc || '', '', regAt, '']);
     orderRow = sh_(SH.ORDERS).getLastRow();
     if (paid > 0) sh_(SH.PAYMENTS).appendRow([now, no, paid, payMethod, safe_(payRef), safe_(staff), payType === 'full' ? 'دفع كامل مع الأوردر' : 'عربون']);
@@ -1744,6 +1743,20 @@ function getMargins_() {
   });
   if (!Object.keys(out).length) DEFAULT_MARGINS.forEach(m => { out[m[0]] = m[1]; });
   return out;
+}
+
+// نفس المنطقة لو اتكتبت بهمزة أو من غيرها، أو ه بدل ة، أو ي بدل ى
+function areaKey_(v) { return clean_(v, 60).replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').toLowerCase(); }
+
+// المنطقة بتتكتب عادي. لو موجودة في شيت المناطق بتاخد اسمها ورسومها من هناك، ولو جديدة رسومها صفر
+function pickArea_(text) {
+  const name = clean_(text, 60), k = areaKey_(name);
+  if (!/[^\d\s.,\-]/.test(name)) throw new Error('اكتب المنطقة');
+  const a = readAreas_().find(x => areaKey_(x.name) === k);
+  if (a) return a;
+  const s = sh_(SH.AREAS), n = s.getLastRow() - 1;
+  if (n > 0 && s.getRange(2, 1, n, 1).getValues().some(r => areaKey_(r[0]) === k)) throw new Error('المنطقة دي مقفولة للتوصيل دلوقتي');
+  return { name, fee: 0 };
 }
 
 function readAreas_() {

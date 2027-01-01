@@ -111,7 +111,8 @@ label{display:block;font-size:13px;margin:10px 0 4px;color:var(--muted)}
       <label for="phone">الموبايل أو الأرضي *</label>
       <input id="phone" type="tel" inputmode="numeric" placeholder="01012345678 أو 3285786" dir="ltr" style="text-align:right">
       <label for="area">المنطقة *</label>
-      <select id="area"></select>
+      <input id="area" autocomplete="off" maxlength="60" placeholder="اكتب المنطقة، مثلًا: سيجر">
+      <div class="sub" id="amsg"></div>
       <label for="odate">تاريخ تسجيل الأوردر *</label>
       <input id="odate" type="datetime-local">
       <div class="sub" id="odmsg"></div>
@@ -257,7 +258,7 @@ async function load() {
       const p = products.find(x => x.code === c);
       if (!p || p.qty <= 0) delete cart[c]; else if (cart[c] > p.qty) cart[c] = p.qty;
     });
-    fillAreas(); render(); show('main'); loadOpen(true);
+    areaNote(); render(); show('main'); loadOpen(true);
   } catch (e) {
     if (/BAD_PIN|LOCKED|NO_PIN/.test(rawErr(e))) { store.del(K_PIN); return showLogin(errText(e)); }
     show('main');
@@ -282,11 +283,13 @@ $('lgo').onclick = () => {
 };
 $('logout').onclick = () => { store.del(K_PIN); cart = {}; showLogin(); };
 
-function fillAreas() {
-  const cur = $('area').value;
-  $('area').innerHTML = '<option value="">اختار المنطقة</option>' +
-    areas.map(a => '<option value="' + esc(a.name) + '">' + esc(a.name) + (a.fee ? ' (توصيل ' + a.fee + ' ج)' : '') + '</option>').join('');
-  if (areas.some(a => a.name === cur)) $('area').value = cur;
+// زي areaKey_ في Code.gs
+function areaKey(v) { return String(v).replace(/\s+/g, ' ').trim().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').toLowerCase(); }
+function myArea() { const k = areaKey($('area').value); return k ? areas.find(a => areaKey(a.name) === k) : null; }
+function areaNote() {
+  const a = myArea();
+  $('amsg').textContent = a ? (a.fee ? 'توصيل ' + a.fee + ' ج' : '') :
+    $('area').value.trim() && areas.some(x => x.fee) ? 'المنطقة دي مش في شيت المناطق، فالتوصيل محسوب صفر.' : '';
 }
 
 function catRank(c) { const i = CAT_ORDER.indexOf(c); return i < 0 ? 99 : i; }
@@ -326,10 +329,10 @@ $('list').addEventListener('click', e => {
   render();
 });
 $('search').addEventListener('input', render);
-$('area').addEventListener('change', () => { $('area').classList.remove('bad'); updateTotal(); });
+$('area').addEventListener('input', () => { $('area').classList.remove('bad'); areaNote(); updateTotal(); });
 $('phone').addEventListener('input', () => $('phone').classList.remove('bad'));
 
-function fee() { const a = areas.find(x => x.name === $('area').value); return a ? a.fee : 0; }
+function fee() { const a = myArea(); return a ? a.fee : 0; }
 
 // بيفهم 7.5 و 7,5 و ٧٫٥
 function pctOf(el) { const v = el.value.replace(/[٠-٩]/g, x => '٠١٢٣٤٥٦٧٨٩'.indexOf(x)).replace(/[٫,،]/g, '.').replace(/[%٪\s]/g, ''); return v === '' ? 0 : Number(v); }
@@ -395,7 +398,7 @@ async function submit() {
   const phone = $('phone').value.replace(/\D/g, '');
   if (!items.length) return fail('اختار صنف واحد على الأقل');
   if (phone.length < 7 || phone.length > 11) return fail('رقم التليفون لازم يكون من 7 لـ 11 رقم (موبايل أو أرضي)', 'phone');
-  if (!$('area').value) return fail('اختار المنطقة', 'area');
+  if (!/[^\d\s.,\-]/.test($('area').value)) return fail('اكتب المنطقة', 'area');
   // صفر يعني محدش غيّر التاريخ، والسيرفر بيكتب وقته هو
   const orderDate = oDateSet ? new Date($('odate').value).getTime() : 0;
   if (orderDate > Date.now()) return fail('تاريخ الأوردر ما ينفعش يكون بعد دلوقتي', 'odate');
@@ -454,7 +457,7 @@ function done(r) {
   cart = {};
   ['phone', 'cname', 'addr', 'notes', 'search', 'disc'].forEach(id => $(id).value = '');
   $('dmsg').textContent = ''; discQ = null; discKey = '';
-  $('area').value = '';
+  $('area').value = ''; areaNote();
   oDateSet = false; tickDate(true);
   $('dmode').value = 'now'; $('due').value = ''; $('due').classList.add('hide');
   $('ptype').value = 'cod'; $('pamt').value = ''; $('pref').value = ''; $('pbox').classList.add('hide');
@@ -857,7 +860,7 @@ window.teamSync = async () => {
     const d = await call('getOrderData', store.get(K_PIN));
     products = d.products; areas = d.areas;
     Object.keys(cart).forEach(c => { const p = products.find(x => x.code === c); if (!p || p.qty <= 0) delete cart[c]; else if (cart[c] > p.qty) cart[c] = p.qty; });
-    fillAreas(); render();
+    areaNote(); render();
     if (![...document.querySelectorAll('.xbox')].some(b => b.innerHTML)) loadOpen(true);
   } catch (e) { if (/BAD_PIN|LOCKED|NO_PIN/.test(rawErr(e))) showLogin(errText(e)); }
 };

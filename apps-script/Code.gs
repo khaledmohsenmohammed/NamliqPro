@@ -81,7 +81,9 @@ const EXP_HEADERS = ['الكود', 'الاسم', 'النوع', 'المبلغ ا�
 const EXPM_HEADERS = ['رقم الحركة', 'التاريخ', 'الشهر', 'الكود', 'الاسم', 'النوع', 'الحركة', 'المبلغ', 'الطريقة', 'ملاحظة', 'الحالة'];
 // إضافات على أوردر بعد تسجيله (تقطيع، هدية، حاجة مش في المنيو). الشيت بيتعمل لوحده أول إضافة
 const SH_EXTRA = 'إضافات الأوردرات';
-const EXTRA_HEADERS = ['رقم الإضافة', 'التاريخ', 'رقم الأوردر', 'الوصف', 'السعر', 'الطريقة', 'بواسطة', 'الحالة'];
+const EXTRA_HEADERS = ['رقم الإضافة', 'التاريخ', 'رقم الأوردر', 'الوصف', 'السعر', 'الطريقة', 'بواسطة', 'الحالة', 'النوع', 'اتدفع للمندوب', 'طريقة دفع المندوب', 'دفع المندوب بواسطة'];
+// إضافة نوعها توصيل: العميلة بتدفعها لنا وإحنا بندفعها للمندوب، فمش مبيعات
+const EXTRA_SHIP = 'توصيل';
 const EXP_TYPES = ['إيجار', 'كهربا', 'مرتبات', 'أخرى'];
 const EXP_MOVE = { PAY: 'دفعة', BILL: 'فاتورة', VOID: 'اتلغت' };
 // تكلفة الوحدة وقت البيع، ونصيبها من المصروفات الثابتة، في آخر شيت بنود الأوردرات
@@ -313,7 +315,7 @@ function clearData_() {
   });
   // أرقام الأوردرات بتبدأ من الأول، فالإضافات القديمة ما ينفعش تفضل
   const ex = SpreadsheetApp.getActive().getSheetByName(SH_EXTRA);
-  if (ex && ex.getLastRow() > 1) ex.getRange(2, 1, ex.getLastRow() - 1, EXTRA_HEADERS.length).clearContent();
+  if (ex && ex.getLastRow() > 1) ex.getRange(2, 1, ex.getLastRow() - 1, ex.getLastColumn()).clearContent();
   const o = sh_(SH.ORDERS);
   o.getRange(2, OC.STATUS, o.getMaxRows() - 1, 1).setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(Object.values(STATUS), true).setAllowInvalid(false).build());
@@ -547,7 +549,7 @@ function orderText_(x) {
   if (x.address) msg.push('🏠 ' + x.address);
   msg.push('');
   x.lines.forEach(l => msg.push('• ' + l));
-  (x.extras || []).forEach(e => msg.push('➕ ' + e.desc + ': ' + e.price + ' ج'));
+  (x.extras || []).forEach(e => msg.push((e.ship ? '🛵 ' : '➕ ') + e.desc + ': ' + e.price + ' ج'));
   msg.push('');
   if (x.discount > 0) msg.push('🧾 قيمة الأصناف: ' + x.sub + ' ج', '🏷️ خصم ' + x.pct + '%: −' + x.discount + ' ج');
   msg.push('💰 الإجمالي: ' + x.total + ' ج' + (x.fee ? ' (منها توصيل ' + x.fee + ')' : ''));
@@ -695,22 +697,23 @@ function editOrder(pin, d) {
 
 /* ========================= إضافة على الأوردر ========================= */
 
-// {رقم الأوردر: [{id, desc, price, method, row}]} من غير الملغية
+// {رقم الأوردر: [{id, desc, price, method, row, ship, out, outMethod}]} من غير الملغية. out = اللي المندوب خده، null لو لسه
 function readExtras_() {
   const s = SpreadsheetApp.getActive().getSheetByName(SH_EXTRA), n = s ? s.getLastRow() - 1 : 0, out = {};
   if (n < 1) return out;
-  s.getRange(2, 1, n, EXTRA_HEADERS.length).getValues().forEach((r, i) => {
-    const no = Number(r[2]);
+  s.getRange(2, 1, n, Math.min(EXTRA_HEADERS.length, s.getMaxColumns())).getValues().forEach((r, i) => {
+    const no = Number(r[2]), paid = r[9] !== undefined && r[9] !== '';
     if (!no || String(r[7]).trim()) return;
-    (out[no] = out[no] || []).push({ id: String(r[0]), desc: String(r[3]), price: Number(r[4]) || 0, method: String(r[5]), row: i + 2 });
+    (out[no] = out[no] || []).push({ id: String(r[0]), desc: String(r[3]), price: Number(r[4]) || 0, method: String(r[5]), row: i + 2, ship: r[8] === EXTRA_SHIP, out: paid ? Number(r[9]) || 0 : null, outMethod: paid ? String(r[10]) : '' });
   });
   return out;
 }
 
 // الأوردر اللي ينفع يتضاف عليه أو يتلغي منه: مش ملغي، واللي اتسلم للأدمن بس
-function extraOrder_(no, role) {
+// okCancelled: المندوب ممكن يكون راح والعميلة رفضت، فالأدمن يقدر يسجل فلوسه
+function extraOrder_(no, role, okCancelled) {
   const r = findOrderRow_(no), o = readOrders_().find(x => x.row === r);
-  if (o.status === STATUS.CANCEL) throw new Error('الأوردر ده اتلغى');
+  if (o.status === STATUS.CANCEL && !(okCancelled && role === 'admin')) throw new Error('الأوردر ده اتلغى');
   if (o.status === STATUS.DONE && role !== 'admin') throw new Error('الأوردر ده اتسلم خلاص. الأدمن بس يقدر يعدّل إضافاته');
   return o;
 }
@@ -722,19 +725,19 @@ function setOrderTotal_(o, total) {
   s.getRange(o.row, OC.BALANCE, 1, 2).setValues([[round2_(total - o.paid), payStatus_(o.paid, total)]]);
 }
 
-// d: {no, desc, price, method, staff}. method فاضي = تتحصّل مع الأوردر، غير كده = اتدفعت دلوقتي
+// d: {no, desc, price, method, ship, staff}. ship = توصيل هندفعه للمندوب. method فاضي = تتحصّل مع الأوردر، غير كده = اتدفعت دلوقتي
 function addExtra(pin, d) {
   const role = pinRole_(pin);
   d = d || {};
   const by = role === 'admin' ? 'الأدمن' : (clean_(d.staff, 40) || 'غير معروف');
-  const desc = clean_(d.desc, 100), price = round2_(Number(d.price)), method = String(d.method || '');
+  const ship = !!d.ship, desc = clean_(d.desc, 100) || (ship ? EXTRA_SHIP : ''), price = round2_(Number(d.price)), method = String(d.method || '');
   if (!desc) throw new Error('اكتب وصف الإضافة');
   if (d.price === '' || d.price == null || !isFinite(price) || price < 0 || price > 100000) throw new Error('اكتب سعر الإضافة صح');
   if (method && PAY_METHODS.indexOf(method) < 0) throw new Error('اختار طريقة الدفع');
   let text, tgMsg;
   withLock_(() => {
     const o = extraOrder_(d.no, role), total = round2_(o.total + price), paidNow = method && price > 0;
-    appendRows_(ensureSheet_(SH_EXTRA, EXTRA_HEADERS), [['A' + String(nextNumber_('EXTRA_NO', 0)).padStart(4, '0'), new Date(), o.no, safe_(desc), price, paidNow ? method : '', safe_(by), '']]);
+    appendRows_(ensureSheet_(SH_EXTRA, EXTRA_HEADERS), [['A' + String(nextNumber_('EXTRA_NO', 0)).padStart(4, '0'), new Date(), o.no, safe_(desc), price, paidNow ? method : '', safe_(by), '', ship ? EXTRA_SHIP : '', '', '', '']]);
     setOrderTotal_(o, total);
     let paid = o.paid;
     if (paidNow) {
@@ -742,7 +745,7 @@ function addExtra(pin, d) {
       paid = round2_(paid + price);
     }
     logChange_(o.no, by, 'إضافة', desc + ': ' + price + ' ج' + (paidNow ? ' (اتدفعت ' + method + ')' : ''), o.total, total);
-    text = '➕ إضافة على أوردر #' + o.no + ' · ' + o.area + '\n✍️ سجّلها: ' + by + '\n\n• ' + desc + ': ' + price + ' ج' + (paidNow ? ' (اتدفعت ' + method + ')' : '') +
+    text = (ship ? '🛵 توصيل للمندوب' : '➕ إضافة') + ' على أوردر #' + o.no + ' · ' + o.area + '\n✍️ سجّلها: ' + by + '\n\n• ' + desc + ': ' + price + ' ج' + (paidNow ? ' (اتدفعت ' + method + ')' : '') +
       '\n\n💰 الإجمالي كان ' + o.total + ' ج، وبقى ' + total + ' ج\n' + balanceLine_(paid, total);
     tgMsg = o.tgMsg;
   });
@@ -759,6 +762,7 @@ function cancelExtra(pin, d) {
   withLock_(() => {
     const o = extraOrder_(d.no, role), x = o.extras.find(e => e.id === String(d.id));
     if (!x) throw new Error('الإضافة مش موجودة');
+    if (x.out !== null) throw new Error('المندوب خد فلوس التوصيل ده. اعمل تراجع عن دفع المندوب الأول');
     const total = round2_(o.total - x.price);
     sh_(SH_EXTRA).getRange(x.row, 8).setValue(EXP_MOVE.VOID + ' ' + fmtDue_(new Date()) + ' · ' + by);
     setOrderTotal_(o, total);
@@ -768,6 +772,58 @@ function cancelExtra(pin, d) {
   });
   sendTelegramMsg_(text, tgMsg);
   return role === 'admin' ? adminData_() : openOrders_();
+}
+
+// بيجهز التوصيل اللي هيتسجل عليه دفع أو تراجع، وبعد fn يسجل التغيير ويبلّغ الجروب
+function courierMove_(pin, d, fn) {
+  const role = pinRole_(pin);
+  d = d || {};
+  const by = role === 'admin' ? 'الأدمن' : (clean_(d.staff, 40) || 'غير معروف');
+  let text, tgMsg;
+  withLock_(() => {
+    const o = extraOrder_(d.no, role, true), x = o.extras.find(e => e.id === String(d.id));
+    if (!x) throw new Error('الإضافة مش موجودة');
+    if (!x.ship) throw new Error('الإضافة دي مش توصيل للمندوب');
+    const r = fn(x, by);
+    ensureSheet_(SH_EXTRA, EXTRA_HEADERS).getRange(x.row, 10, 1, 3).setValues([r.cells]);
+    logChange_(o.no, by, r.type, x.desc + ': ' + r.note, o.total, o.total);
+    text = r.head + ' · أوردر #' + o.no + ' · ' + o.area + '\n✍️ سجّلها: ' + by + '\n\n• ' + x.desc + ': ' + r.note;
+    tgMsg = o.tgMsg;
+  });
+  sendTelegramMsg_(text, tgMsg);
+  return role === 'admin' ? adminData_() : openOrders_();
+}
+
+// d: {no, id, amount, method, staff}. مش بيدخل شيت المدفوعات لأنه فلوس العميلات بس
+function payCourier(pin, d) {
+  return courierMove_(pin, d, (x, by) => {
+    const amount = round2_(Number(d.amount)), method = String(d.method || '');
+    if (x.out !== null) throw new Error('دفع المندوب متسجل قبل كده (' + x.out + ' ج)');
+    if (!(amount > 0) || amount > 100000) throw new Error('اكتب المبلغ اللي المندوب خده');
+    if (PAY_METHODS.indexOf(method) < 0) throw new Error('اختار طريقة الدفع');
+    const diff = round2_(amount - x.price);
+    return { cells: [amount, method, safe_(by + ' · ' + fmtDue_(new Date()))], type: 'دفع مندوب', head: '🛵 اتدفع للمندوب',
+      note: amount + ' ج (' + method + ')' + (diff > 0 ? '، أكتر من اللي على العميلة بـ ' + diff + ' ج' : diff < 0 ? '، أقل من اللي على العميلة بـ ' + (-diff) + ' ج' : '') };
+  });
+}
+
+// d: {no, id, staff}
+function undoCourier(pin, d) {
+  return courierMove_(pin, d, x => {
+    if (x.out === null) throw new Error('دفع المندوب مش متسجل');
+    return { cells: ['', '', ''], type: 'تراجع عن دفع مندوب', head: '↩️ اتلغى تسجيل دفع المندوب', note: x.out + ' ج (' + x.outMethod + ')' };
+  });
+}
+
+// اللي على العميلات للمندوب، واللي اتدفع له، واللي لسه
+function shipOf_(o) {
+  const r = { price: 0, paid: 0, due: 0, diff: 0 };
+  o.extras.forEach(x => {
+    if (!x.ship) return;
+    r.price += x.price;
+    if (x.out === null) r.due += x.price; else { r.paid += x.out; r.diff += x.price - x.out; }
+  });
+  return r;
 }
 
 function checkReminders() {
@@ -1579,21 +1635,26 @@ function summary_(all, range) {
   });
   const out = {};
   Object.keys(periods).forEach(p => {
-    const s = { count: 0, value: 0, open: 0, openValue: 0, done: 0, doneValue: 0, cancelled: 0, cancelledValue: 0, collected: 0, due: 0, dueOpen: 0, dueDone: 0, refund: 0, refunded: 0, methods: {} };
+    const s = { count: 0, value: 0, open: 0, openValue: 0, done: 0, doneValue: 0, cancelled: 0, cancelledValue: 0, collected: 0, due: 0, dueOpen: 0, dueDone: 0, refund: 0, refunded: 0, methods: {}, ship: 0, shipPaid: 0, shipDue: 0, shipMethods: {} };
     all.forEach(o => {
       if (!periods[p](dayKey_(o.date))) return;
-      if (o.status === STATUS.CANCEL) { s.cancelled++; s.cancelledValue += o.total; if (o.refunded) s.refunded += o.paid; else s.refund += o.paid; return; }
+      // التوصيل اللي رايح للمندوب مش مبيعات
+      const ship = shipOf_(o), value = o.total - ship.price;
+      s.shipPaid += ship.paid;
+      o.extras.forEach(x => { if (x.ship && x.out) s.shipMethods[x.outMethod] = (s.shipMethods[x.outMethod] || 0) + x.out; });
+      if (o.status === STATUS.CANCEL) { s.cancelled++; s.cancelledValue += value; if (o.refunded) s.refunded += o.paid; else s.refund += o.paid; return; }
       const bal = Math.max(0, o.balance);
-      s.count++; s.value += o.total; s.collected += o.paid; s.due += bal;
-      if (o.status === STATUS.DONE) { s.done++; s.doneValue += o.total; s.dueDone += bal; }
-      else { s.open++; s.openValue += o.total; s.dueOpen += bal; }
+      s.ship += ship.price; s.shipDue += ship.due;
+      s.count++; s.value += value; s.collected += o.paid; s.due += bal;
+      if (o.status === STATUS.DONE) { s.done++; s.doneValue += value; s.dueDone += bal; }
+      else { s.open++; s.openValue += value; s.dueOpen += bal; }
       const pm = byOrder[o.no] || {};
       let known = 0;
       Object.keys(pm).forEach(k => { s.methods[k] = (s.methods[k] || 0) + pm[k]; known += pm[k]; });
       if (o.paid - known > 0.009) s.methods['مش محدد'] = (s.methods['مش محدد'] || 0) + (o.paid - known);
     });
     Object.keys(s).forEach(k => { if (typeof s[k] === 'number') s[k] = round2_(s[k]); });
-    Object.keys(s.methods).forEach(k => { s.methods[k] = round2_(s.methods[k]); });
+    [s.methods, s.shipMethods].forEach(m => Object.keys(m).forEach(k => { m[k] = round2_(m[k]); }));
     out[p] = s;
   });
   return out;
@@ -1647,8 +1708,8 @@ function adminData_() {
   all.forEach(o => {
     const isToday = dayKey_(o.date) === t;
     if (o.status === STATUS.CANCEL) { cancelled.push(adminView_(o, ctx)); return; }
-    if (isToday && o.status !== STATUS.CANCEL) { todayCount++; todaySales += o.total; }
-    if (isToday || (o.status !== STATUS.DONE && o.status !== STATUS.CANCEL) || (o.due && dayKey_(o.due) === t) || (o.status === STATUS.DONE && o.balance !== 0)) orders.push(adminView_(o, ctx));
+    if (isToday && o.status !== STATUS.CANCEL) { todayCount++; todaySales = round2_(todaySales + o.total - shipOf_(o).price); }
+    if (isToday || (o.status !== STATUS.DONE && o.status !== STATUS.CANCEL) || (o.due && dayKey_(o.due) === t) || (o.status === STATUS.DONE && (o.balance !== 0 || o.extras.some(x => x.ship && x.out === null)))) orders.push(adminView_(o, ctx));
   });
   const weekAgo = Utilities.formatDate(new Date(Date.now() - 6 * 86400000), TZ, 'yyyy-MM-dd');
   orders.reverse(); cancelled.reverse();
@@ -2165,11 +2226,14 @@ function expensesView_(month) {
 function monthResult_(month, items) {
   const costing = readCosting_(), prods = {}, done = {}, got = {}, noCost = {};
   readProducts_().forEach(p => { prods[p.code] = { cost: p.cost, fixed: fixedOf_(costing[p.code]) }; });
-  const r = { orders: 0, openOrders: 0, units: 0, sales: 0, itemsProfit: 0, uncosted: 0, waste: 0, extras: 0 };
+  const r = { orders: 0, openOrders: 0, units: 0, sales: 0, itemsProfit: 0, uncosted: 0, waste: 0, extras: 0, shipDiff: 0, shipDue: 0 };
   readOrders_().forEach(o => {
-    if (dayKey_(o.date).slice(0, 7) !== month || o.status === STATUS.CANCEL) return;
+    if (dayKey_(o.date).slice(0, 7) !== month) return;
+    const ship = shipOf_(o);
+    // ملغي والمندوب خد فلوسه: خسارة كاملة
+    if (o.status === STATUS.CANCEL) { r.shipDiff -= ship.paid; return; }
     if (o.status !== STATUS.DONE) { r.openOrders++; return; }
-    r.orders++; r.extras += o.extra;
+    r.orders++; r.extras += o.extra - ship.price; r.shipDiff += ship.diff; r.shipDue += ship.due;
     done[o.no] = o.sub > 0 ? 1 - o.discount / o.sub : 1;
   });
   readItems_().forEach(x => {
@@ -2195,9 +2259,9 @@ function monthResult_(month, items) {
     const left = round2_(actual - collected);
     return { type, collected, actual, left: !mine.length || missing ? Math.max(0, left) : left, missing };
   }).filter(x => x.collected || x.actual || x.missing);
-  ['units', 'sales', 'itemsProfit', 'uncosted', 'waste', 'extras'].forEach(k => { r[k] = round2_(r[k]); });
+  ['units', 'sales', 'itemsProfit', 'uncosted', 'waste', 'extras', 'shipDiff', 'shipDue'].forEach(k => { r[k] = round2_(r[k]); });
   r.uncovered = round2_(r.types.reduce((t, x) => t + x.left, 0));
-  r.net = round2_(r.itemsProfit - r.waste - r.uncovered);
+  r.net = round2_(r.itemsProfit - r.waste - r.uncovered + r.shipDiff);
   r.uncostedNames = Object.keys(noCost);
   r.complete = !r.uncostedNames.length && !r.types.some(x => x.missing);
   return r;

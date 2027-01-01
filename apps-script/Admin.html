@@ -290,6 +290,20 @@ function lineCost(l) {
   const m = matBy(l.mat);
   return m ? (Number(l.qty) || 0) * m.ucost : 0;
 }
+// توصيل المندوب: على العميلات كام، اتدفع كام، ولسه كام. والفلوس اللي المفروض موجودة بعد المندوب لكل طريقة
+function shipHtml(s, row, f) {
+  if (!s.ship && !s.shipPaid && !s.shipDue) return '';
+  const names = m => Object.keys(m).filter(k => m[k]).map(k => '<bdi>' + esc(k) + '</bdi>: ' + f(m[k]) + ' ج').join(' · ');
+  const net = Object.assign({}, s.methods);
+  Object.keys(s.shipMethods).forEach(k => { net[k] = r2((net[k] || 0) - s.shipMethods[k]); });
+  return '<p class="title" style="margin-top:12px">🛵 توصيل المندوب</p>' +
+    row('على العميلات (مش داخل في قيمة الطلبات)', f(s.ship) + ' ج') +
+    row('اتدفع للمندوب', f(s.shipPaid) + ' ج') +
+    (s.shipPaid ? '<div class="sub" style="padding:0 0 6px">' + names(s.shipMethods) + '</div>' : '') +
+    row('⏳ لسه ما اتدفعش للمندوب', f(s.shipDue) + ' ج', s.shipDue > 0 ? 'color:var(--red)' : '') +
+    row('اللي اتحصّل بعد دفع المندوب', f(r2(s.collected - s.shipPaid)) + ' ج') +
+    (names(net) ? '<div class="sub" style="padding:0 0 6px">' + names(net) + '</div>' : '');
+}
 function sumHtml(rs) {
   const S = D.summary || {}, s = rs || S[sumP] || S.today;
   if (!s) return '<p class="sub" style="text-align:center">مفيش بيانات. دوس تحديث</p>';
@@ -306,6 +320,7 @@ function sumHtml(rs) {
     (ms.length ? '<div class="sub" style="padding:0 0 6px">' + ms.map(k => '<bdi>' + esc(k) + '</bdi>: ' + f(s.methods[k]) + ' ج').join(' · ') + '</div>' : '') +
     row('⏳ لسه ما اتحصّلش', f(s.due) + ' ج', s.due > 0 ? 'color:var(--red)' : '') +
     '<div class="sub" style="padding:0 0 6px">على أوردرات سارية (بيتحصّل عند التسليم): ' + f(s.dueOpen) + ' ج · على أوردرات اتسلمت: ' + f(s.dueDone) + ' ج</div>' +
+    shipHtml(s, row, f) +
     row('❌ ملغية', s.cancelled + ' أوردر (' + f(s.cancelledValue) + ' ج)') +
     (s.refund > 0 ? row('💸 لازم ترجع من الملغي', f(s.refund) + ' ج', 'color:var(--red)') : '') +
     (s.refunded > 0 ? row('↩️ اترجع من الملغي', f(s.refunded) + ' ج') : '') +
@@ -328,25 +343,54 @@ function refundBox(b) {
     if (ok) V.ord();
   };
 }
+// سطر الإضافة في كارت الأوردر. c = الأوردر ملغي
+function extraLine(o, x, c) {
+  const line = h => '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px;margin:2px 0">' + h + '</div>';
+  const at = ' data-xo="' + o.no + '" data-xi="' + esc(x.id) + '"', paid = x.ship && x.out !== null;
+  return line('<span>' + (x.ship ? '🛵 ' : '➕ ') + esc(x.desc) + ' · ' + x.price + ' ج' + (x.method ? ' <span class="sub">(اتدفعت <bdi>' + esc(x.method) + '</bdi>)</span>' : '') + '</span>' +
+      (c || paid ? '' : '<button class="x" aria-label="إلغاء الإضافة" data-xx="' + esc(x.id) + '" data-xo="' + o.no + '" data-xq="' + esc(x.desc + ' (' + x.price + ' ج)') + '">✖</button>')) +
+    (!x.ship ? '' : line('<span class="sub">' + (paid ? '✅ المندوب خد ' + x.out + ' ج (<bdi>' + esc(x.outMethod) + '</bdi>)' : '⏳ المندوب لسه ما خدش فلوسه') + '</span>' +
+      (paid ? '<button class="btn sec sm" data-cu="' + x.out + '"' + at + '>↩️ تراجع</button>' : '<button class="btn sec sm" data-cp="' + x.price + '"' + at + '>💸 دفعنا للمندوب</button>')));
+}
+// دفع المندوب: المبلغ بيبدأ بسعر التوصيل وينفع يتغير
+function courierBox(b) {
+  const card = b.closest('.ord'), no = Number(b.dataset.xo), id = b.dataset.xi;
+  const prev = card.querySelector('.exb'), same = prev && prev.dataset.k === id; if (prev) prev.remove(); if (same) return;
+  const box = document.createElement('div');
+  box.className = 'ibox exb'; box.dataset.k = id;
+  box.innerHTML = '<div class="two"><div><label style="margin-top:0">المندوب خد كام؟</label><input class="xp" type="number" inputmode="decimal" min="0" step="any" value="' + (Number(b.dataset.cp) || '') + '"></div>' +
+    '<div><label style="margin-top:0">دفعناها</label><select class="xm"><option>كاش</option><option>InstaPay</option><option>فودافون كاش</option></select></div></div>' +
+    '<div class="two" style="margin-top:10px"><div><button class="btn pri sm xs" style="width:100%">سجّل</button></div><div><button class="btn sec sm xc" style="width:100%">رجوع</button></div></div>';
+  card.appendChild(box);
+  const q = c => box.querySelector(c);
+  q('.xc').onclick = () => box.remove();
+  q('.xs').onclick = async () => {
+    const amount = Number(q('.xp').value);
+    if (!(amount > 0)) return toast('اكتب المبلغ اللي المندوب خده', false);
+    if (await run('payCourier', [{ no, id, amount, method: q('.xm').value }], 'اتسجل دفع المندوب على أوردر #' + no)) V.ord();
+  };
+}
 // إضافة اختيارية على أوردر: وصف وسعر وطريقة دفع
 function extraBox(b) {
   const card = b.closest('.ord'), no = Number(b.dataset.ex);
-  const prev = card.querySelector('.exb'); if (prev) { prev.remove(); return; }
+  const prev = card.querySelector('.exb'), same = prev && prev.dataset.k === 'new'; if (prev) prev.remove(); if (same) return;
   const box = document.createElement('div');
-  box.className = 'ibox exb';
-  box.innerHTML = '<label style="margin-top:0">وصف الإضافة</label><input class="xd" maxlength="100" placeholder="مثلًا: تقطيع مكعبات">' +
+  box.className = 'ibox exb'; box.dataset.k = 'new';
+  box.innerHTML = '<label style="margin-top:0;display:flex;align-items:center;gap:8px;font-size:14px;color:var(--mul)"><input class="xsh" type="checkbox" style="width:20px;height:20px;padding:0;margin:0;flex:0 0 auto"> 🛵 توصيل هندفعه للمندوب</label>' +
+    '<label>وصف الإضافة</label><input class="xd" maxlength="100" placeholder="مثلًا: تقطيع مكعبات">' +
     '<div class="two"><div><label>السعر</label><input class="xp" type="number" inputmode="decimal" min="0" step="any"></div>' +
     '<div><label>الدفع</label><select class="xm"><option value="">مع الأوردر</option><option value="كاش">اتدفعت كاش</option><option value="InstaPay">اتدفعت InstaPay</option><option value="فودافون كاش">اتدفعت فودافون كاش</option></select></div></div>' +
     '<div class="two" style="margin-top:10px"><div><button class="btn pri sm xs" style="width:100%">ضيف</button></div><div><button class="btn sec sm xc" style="width:100%">إلغاء</button></div></div>';
   card.appendChild(box);
   const q = c => box.querySelector(c);
   q('.xd').focus();
+  q('.xsh').onchange = () => { const d = q('.xd'); if (q('.xsh').checked && !d.value.trim()) d.value = 'توصيل'; else if (!q('.xsh').checked && d.value === 'توصيل') d.value = ''; };
   q('.xc').onclick = () => box.remove();
   q('.xs').onclick = async () => {
     const desc = q('.xd').value.trim(), price = q('.xp').value;
     if (!desc) return toast('اكتب وصف الإضافة', false);
-    if (price === '' || !(Number(price) >= 0)) return toast('اكتب السعر (صفر لو هدية)', false);
-    if (await run('addExtra', [{ no, desc, price: Number(price), method: q('.xm').value }], 'الإضافة اتسجلت على أوردر #' + no)) V.ord();
+    if (price === '' || !(Number(price) >= 0)) return toast(q('.xsh').checked ? 'اكتب اللي العميلة هتدفعه (صفر لو التوصيل علينا)' : 'اكتب السعر (صفر لو هدية)', false);
+    if (await run('addExtra', [{ no, desc, price: Number(price), method: q('.xm').value, ship: q('.xsh').checked }], 'الإضافة اتسجلت على أوردر #' + no)) V.ord();
   };
 }
 function cancelBox(sel, old) {
@@ -638,6 +682,7 @@ function expResult() {
   const notes = [];
   if (r.uncosted || r.uncostedNames.length) notes.push('مبيعات من غير تكلفة: ' + egp(r.uncosted) + ' ج، مش داخلة في المكسب (' + r.uncostedNames.map(esc).join('، ') + '). سجّل تكلفتها من 🧮 التكاليف.');
   X.items.filter(x => x.missing).forEach(x => notes.push('فاتورة ' + esc(x.name) + ' لسه ما اتكتبتش.'));
+  if (r.shipDue) notes.push('توصيل بـ ' + egp(r.shipDue) + ' ج لسه ما اتسجلش إنه اتدفع للمندوب.');
   const now = XM === X.thisMonth;
   return '<p class="title" style="margin-top:16px">🧮 اتجمع من الأصناف كام؟</p>' +
     (r.types.length ? '<table class="etab"><tr><th>النوع</th><th>اتجمع</th><th>الفعلي</th><th>الباقي</th></tr>' +
@@ -648,6 +693,7 @@ function expResult() {
     row('مبيعات اتسلمت (' + egp(r.orders) + ' أوردر)', egp(r.sales)) +
     (r.extras ? row('إضافات على الأوردرات (بره المكسب، ملهاش تكلفة)', egp(r.extras)) : '') +
     row('مكسب الأصناف بعد تكلفتها', egp(r.itemsProfit)) +
+    (r.shipDiff ? row(r.shipDiff < 0 ? '− توصيل دفعناه زيادة للمندوب' : '+ فرق توصيل فاضل لينا', egp(Math.abs(r.shipDiff))) : '') +
     row('− هالك', egp(r.waste)) +
     row(r.uncovered < 0 ? '+ زيادة اتجمعت عن المصروفات' : '− مصروفات الأصناف ما غطتهاش', egp(Math.abs(r.uncovered))) +
     '<div class="hint ' + (r.net >= 0 ? (r.complete ? 'h-ok' : 'h-warn') : 'h-bad') + '" style="font-size:15px"><b>' + (r.net >= 0 ? '✅ مكسب ' : '🔻 خسارة ') + egp(Math.abs(r.net)) + ' ج</b>' + (r.complete ? '' : ' · لسه مش كاملة') +
@@ -759,7 +805,7 @@ const V = {
         '<div class="row" style="border:none;padding:0"><b>#' + o.no + ' · ' + esc(o.area) + (o.edited ? ' <span class="pill ed">✏️ اتعدّل</span>' : '') + '</b><span class="sub">' + esc(o.time) + '</span></div>' +
         '<div class="sub">⏰ ' + esc(o.dueText) + (o.late ? ' <b style="color:var(--red)">متأخر</b>' : '') + (o.deliveredText ? ' · ✅ اتسلم ' + esc(o.deliveredText) : '') + '</div>' +
         '<div style="font-size:14px;margin:4px 0">' + esc(o.items) + '</div>' +
-        (o.extras || []).map(x => '<div style="display:flex;justify-content:space-between;align-items:center;font-size:14px"><span>➕ ' + esc(x.desc) + ' · ' + x.price + ' ج' + (x.method ? ' <span class="sub">(اتدفعت <bdi>' + esc(x.method) + '</bdi>)</span>' : '') + '</span>' + (c ? '' : '<button class="x" aria-label="إلغاء الإضافة" data-xx="' + esc(x.id) + '" data-xo="' + o.no + '" data-xq="' + esc(x.desc + ' (' + x.price + ' ج)') + '">✖</button>') + '</div>').join('') +
+        (o.extras || []).map(x => extraLine(o, x, c)).join('') +
         (o.postpones ? '<div class="sub" style="white-space:pre-line">⏳ ' + esc(o.postpones) + '</div>' : '') +
         (o.discount ? '<div class="dline">قبل الخصم ' + o.sub + ' · خصم ' + o.discountPct + '% (−' + o.discount + ')' + (o.profit != null ? ' · ربح ' + o.profit + ' ج' : '') + '</div>' : '') +
         (c ? '<div class="sub">' + (o.paid > 0 && o.refunded ? '<b style="color:var(--okfg)">✅ كانت دافعة ' + o.paid + ' ج، والفلوس اترجعت (' + esc(o.refunded) + ')</b>' : o.paid > 0 ? '<b style="color:var(--red)">💸 كانت دافعة ' + o.paid + ' ج' + (o.payMethod ? ' (' + esc(o.payMethod) + ')' : '') + '، لازم يترجعولها</b>' : 'مكانش مدفوع حاجة') + '</div>' : '<div class="sub">' + (o.balance > 0 ? '💵 باقي <b style="color:var(--red)">' + o.balance + ' ج</b>' + (o.paid > 0 ? ' · مدفوع ' + o.paid + ' (' + esc(o.payMethod) + ')' : ' · ' + esc(o.payMethod)) : o.balance < 0 ? '<b style="color:var(--red)">💸 لازم يترجع للعميلة ' + (-o.balance) + ' ج</b> · مدفوع ' + o.paid + ' (' + esc(o.payMethod) + ')' : '💳 مدفوع كامل (' + esc(o.payMethod) + ')') + '</div>') +
@@ -782,6 +828,11 @@ const V = {
     bindTabs();
     P().querySelectorAll('[data-rf]').forEach(b => b.onclick = () => refundBox(b));
     P().querySelectorAll('[data-ex]').forEach(b => b.onclick = () => extraBox(b));
+    P().querySelectorAll('[data-cp]').forEach(b => b.onclick = () => courierBox(b));
+    P().querySelectorAll('[data-cu]').forEach(b => b.onclick = async () => {
+      if (!confirm('تلغي تسجيل إن المندوب خد ' + b.dataset.cu + ' ج؟')) return;
+      if (await run('undoCourier', [{ no: Number(b.dataset.xo), id: b.dataset.xi }], 'اتلغى تسجيل دفع المندوب على أوردر #' + b.dataset.xo)) V.ord();
+    });
     P().querySelectorAll('[data-xx]').forEach(b => b.onclick = async () => {
       if (!confirm('تلغي الإضافة: ' + b.dataset.xq + '؟')) return;
       if (await run('cancelExtra', [{ no: Number(b.dataset.xo), id: b.dataset.xx }], 'الإضافة اتلغت من أوردر #' + b.dataset.xo)) V.ord();
